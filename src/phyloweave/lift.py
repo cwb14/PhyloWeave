@@ -1,0 +1,211 @@
+"""Protein liftover: run miniprot and read its alignments.
+
+One reference proteome is aligned to every genome with miniprot. Each alignment (a "model")
+gives a gene position, an in-frame coding sequence and, per reference residue, the residue
+the genome encodes there. Coordinates in this module are 0-based half-open (BED-like);
+miniprot's GFF is 1-based closed and is converted on read.
+"""
+from __future__ import annotations
+
+import gzip
+import os
+import re
+import subprocess
+from dataclasses import dataclass
+
+from .util import log, run_cmd, which_or_die
+
+# miniprot settings, each with its reason (see docs/methods.md).
+MINIPROT_OUTS = 0.95   # keep alignments scoring >= 95% of the protein's best: near-equal copies
+                       # (homeologs, recent duplicates) are reported, diverged paralogs are not
+MINIPROT_OUTC = 0.5    # at least half of the protein must align: drops fragments and domain hits
+MINIPROT_OUTN = 5      # report up to 5 loci per protein: one more than synteny.MAX_COPIES, so a
+                       # protein at the limit is known to be multi-copy and is left out whole
+
+_INTRON_SKIP = re.compile(r"~\d+~")
+_STOPS = {"TAA", "TAG", "TGA"}
+
+
+@dataclass(slots=True)
+class Model:
+    """One protein-to-genome alignment."""
+    seq: str
+    start: int
+    end: int
+    strand: str
+    protein: str
+    plen: int
+    pstart: int
+    pend: int
+    score: int
+    identity: float
+    frameshifts: int
+    stops: int
+    rank: int             # miniprot's rank of this alignment among the protein's hits (1 = best)
+    exons: tuple          # ((start, end), ...) coding intervals, sorted
+    cds: str              # in-frame codons; frameshift bases and stop codons removed
+    ref: bytes            # residue encoded at each reference position, b"-" where none
+
+    @property
+    def cds_len(self) -> int:
+        return sum(e - s for s, e in self.exons)
+
+
+def open_text(path: str):
+    return gzip.open(path, "rt") if path.endswith(".gz") else open(path)
+
+
+def run_miniprot(genome: str, proteins: str, out_gff: str, threads: int,
+                 outn: int = MINIPROT_OUTN, verbose: bool = False) -> None:
+    """Align proteins to one genome. Writes out_gff atomically; skips if it exists."""
+    if os.path.exists(out_gff) and os.path.getsize(out_gff) > 0:
+        log(f"  {os.path.basename(out_gff)} exists, reusing", verbose)
+        return
+    exe = which_or_die("miniprot")
+    # -I: intron size limit scaled to genome size (3.6*sqrt(genome length)), miniprot's own
+    #     recommendation for non-human genomes; the fixed 200 kb default lets alignments
+    #     chain across neighbouring genes in compact genomes.
+    cmd = [exe, "-I", "--gff", "--aln", "-t", str(threads),
+           f"--outn={outn}", f"--outs={MINIPROT_OUTS}", f"--outc={MINIPROT_OUTC}",
+           genome, proteins]
+    tmp = out_gff + ".tmp"
+    with open(tmp, "w") as out:
+        run_cmd(cmd, stdout=out, verbose=verbose)
+    os.replace(tmp, out_gff)
+
+
+def _parse_alignment(atn: str, ata: str, aqa: str, pstart: int, plen: int):
+    """Codons and per-reference-residue calls from miniprot's --aln lines.
+
+    The three lines are column-aligned. In ##ATA a residue letter sits on the first base
+    of its codon and '.' on the other two; intron columns are blank; '-' marks a deletion
+    in the genome. '!' is a frameshift base that uses up no reference residue; '$' is one
+    (a one- or two-base stand-in for a codon) that does, and ##AQA shows that residue under
+    it. ##AQA carries the reference residue on the same column ('-' for an insertion in
+    the genome).
+    """
+    atn = _INTRON_SKIP.sub(lambda m: "~" * len(m.group(0)), atn)
+    n = min(len(atn), len(ata), len(aqa))
+    codons = []
+    ref = bytearray(b"-" * plen)
+    pos = pstart
+    i = 0
+    while i < n:
+        a = ata[i]
+        q = aqa[i]
+        if a == " " or a == "!" or a == "$" or a == ".":
+            if a == "$" and q != "-" and q != " ":     # frameshift standing in for a residue
+                pos += 1
+            i += 1
+            continue
+        ref_here = q != "-" and q != " "
+        if a == "-":                      # deletion in the genome
+            if ref_here:
+                pos += 1
+            i += 1
+            continue
+        # a residue (or '*'): gather its three bases, skipping intron columns
+        bases = [atn[i]]
+        j = i + 1
+        while j < n and len(bases) < 3:
+            if ata[j] == ".":
+                bases.append(atn[j])
+            elif ata[j] != " ":
+                break
+            j += 1
+        codon = "".join(bases).upper()
+        ok = len(codon) == 3 and codon.isalpha() and codon not in _STOPS and a != "*"
+        if ok:
+            codons.append(codon)
+            if ref_here and pos < plen:
+                ref[pos] = ord(a.upper())
+        if ref_here:
+            pos += 1
+        i = j
+    return "".join(codons), bytes(ref)
+
+
+def parse_gff(path: str, min_cov: float = 0.0):
+    """Yield a Model per mRNA in a miniprot GFF made with --gff --aln."""
+    paf = atn = ata = aqa = None
+    cur = None
+    exons: list = []
+
+    def finish():
+        if cur is None:
+            return None
+        ex = tuple(sorted(exons))
+        if not ex:
+            return None
+        cur.exons = ex
+        return cur
+
+    with open_text(path) as fh:
+        for line in fh:
+            if line.startswith("##"):
+                tag = line[:5]
+                if tag == "##PAF":
+                    done = finish()
+                    if done is not None:
+                        yield done
+                    cur, exons = None, []
+                    paf = line.rstrip("\n").split("\t")
+                    atn = ata = aqa = None
+                elif tag == "##ATN":
+                    atn = line.rstrip("\n").split("\t", 1)[1]
+                elif tag == "##ATA":
+                    ata = line.rstrip("\n").split("\t", 1)[1]
+                elif tag == "##AQA":
+                    aqa = line.rstrip("\n").split("\t", 1)[1]
+                continue
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 9:
+                continue
+            if f[2] == "mRNA":
+                if paf is None or atn is None or ata is None or aqa is None:
+                    raise ValueError(
+                        f"{path}: mRNA without alignment lines; the GFF must come from "
+                        f"'miniprot --gff --aln'")
+                plen, pstart, pend = int(paf[2]), int(paf[3]), int(paf[4])
+                if (pend - pstart) / max(plen, 1) < min_cov:
+                    cur = None
+                    continue
+                tags = {t[:2]: t[5:] for t in paf[13:] if len(t) > 5 and t[2] == ":"}
+                cds, ref = _parse_alignment(atn, ata, aqa, pstart, plen)
+                ident = re.search(r"Identity=([0-9.]+)", f[8])
+                rank = re.search(r"Rank=(\d+)", f[8])
+                cur = Model(seq=f[0], start=int(f[3]) - 1, end=int(f[4]), strand=f[6],
+                            protein=paf[1], plen=plen, pstart=pstart, pend=pend,
+                            score=int(float(f[5])),
+                            identity=float(ident.group(1)) if ident else 0.0,
+                            frameshifts=int(tags.get("fs", 0)), stops=int(tags.get("st", 0)),
+                            rank=int(rank.group(1)) if rank else 1,
+                            exons=(), cds=cds, ref=ref)
+                exons = []
+            elif f[2] == "CDS" and cur is not None:
+                exons.append((int(f[3]) - 1, int(f[4])))
+    done = finish()
+    if done is not None:
+        yield done
+
+
+_CODON_TABLE = None
+
+
+def translate(cds: str) -> str:
+    """Standard-code translation of an in-frame sequence; unknown codons become X."""
+    global _CODON_TABLE
+    if _CODON_TABLE is None:
+        bases = "TCAG"
+        aas = "FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG"
+        _CODON_TABLE = {a + b + c: aas[16 * i + 4 * j + k]
+                        for i, a in enumerate(bases)
+                        for j, b in enumerate(bases)
+                        for k, c in enumerate(bases)}
+    t = _CODON_TABLE
+    return "".join(t.get(cds[i:i + 3], "X") for i in range(0, len(cds) - len(cds) % 3, 3))
+
+
+def miniprot_version() -> str:
+    exe = which_or_die("miniprot")
+    return subprocess.run([exe, "--version"], capture_output=True, text=True).stdout.strip()

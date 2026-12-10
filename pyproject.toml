@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "phyloweave"
+version = "1.0.0"
+description = "Synteny and species tree from genome assemblies, without gene annotation"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [{ name = "Chris Benson" }]
+keywords = ["synteny", "comparative genomics", "phylogenomics", "orthologs", "Ks", "riparian plot"]
+dependencies = ["numpy", "matplotlib", "biopython"]
+
+[project.scripts]
+phyloweave = "phyloweave.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,7 @@
+__pycache__/
+*.egg-info/
+.pytest_cache/
+phyloweave_out/
+example_out/
+build/
+dist/
