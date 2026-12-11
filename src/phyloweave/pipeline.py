@@ -11,7 +11,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from itertools import combinations
 
-from . import lift, orthogroups, standardize
+from . import lift, newick, orthogroups, standardize
 from .loci import Genome, make_genome
 from .synteny import pair_synteny
 from .util import (MemoryGate, available_memory, die, file_digest, log, open_maybe_gz,
@@ -39,6 +39,7 @@ class Config:
     split: dict = field(default_factory=dict)   # genome ID -> how its file is divided
     split_info: dict = field(default_factory=dict)  # input records kept until the split is done
     chr_labels: bool = True             # chromosome names on the main figure
+    time_tree: str = ""                 # dated tree for the main figure (--time-tree)
     force: bool = False
     verbose: bool = False
 
@@ -108,6 +109,22 @@ def check_inputs(cfg: Config) -> None:
         if og not in [g for g, _ in final]:
             die(f"outgroup '{og}' is not one of the genome IDs: "
                 f"{', '.join(g for g, _ in final)}")
+    if cfg.time_tree:
+        try:
+            dated = newick.read_file(cfg.time_tree)
+        except Exception as e:      # unreadable file or broken tree
+            die(f"--time-tree {cfg.time_tree}: cannot be read as a Newick or NEXUS tree ({e})")
+        tips = [x.name for x in dated.leaves()]
+        ids = {g for g, _ in final}
+        missing, extra = sorted(ids - set(tips)), sorted(set(tips) - ids)
+        if missing or extra or len(tips) != len(set(tips)):
+            die(f"--time-tree {cfg.time_tree} must hold each genome ID once"
+                + (f"; missing: {', '.join(missing)}" if missing else "")
+                + (f"; not a genome ID: {', '.join(extra)}" if extra else ""))
+        depth = newick.tip_depths(dated).values()
+        if max(depth) <= 0 or max(depth) - min(depth) > 0.01 * max(depth):
+            die(f"--time-tree {cfg.time_tree}: the tips are not all at the same age, so it is "
+                f"not a dated tree; give the *.timetree.nex that IQ-TREE writes with --date")
     if cfg.force:                       # recompute everything: start from an empty run
         for sub in RUN_DIRS:
             shutil.rmtree(os.path.join(cfg.outdir, sub), ignore_errors=True)
@@ -630,7 +647,10 @@ def stage_figures(cfg: Config) -> dict:
     from . import plot
     log("Step 6/6  figures")
     run = plot.Run(cfg.outdir, cfg.ids, cfg.names)
-    info = plot.weave(run, cfg.path("phyloweave"), chr_labels=cfg.chr_labels)
+    if cfg.time_tree:
+        log(f"  main figure: dated tree {cfg.time_tree}")
+    info = plot.weave(run, cfg.path("phyloweave"), chr_labels=cfg.chr_labels,
+                      time_tree=cfg.time_tree or None)
     order = info["rows"]
     plot.ks_figure(run, cfg.path("ks"), order)
     if len(order) <= MAX_GENOMES_ALL_DOTPLOTS:

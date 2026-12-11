@@ -277,6 +277,43 @@ def test_chromosome_labels_can_be_left_off(finished_run, tmp_path):
     assert (tmp_path / "without.pdf").stat().st_size > 0
 
 
+def _ultrametric(ids, path):
+    """A caterpillar tree of the IDs with every tip at the same depth, as NEXUS like the
+    *.timetree.nex of IQ-TREE."""
+    t, h = f"({ids[0]}:1,{ids[1]}:1)", 1
+    for g in ids[2:]:
+        t, h = f"({t}:1,{g}:{h + 1})", h + 1
+    path.write_text(f"#NEXUS\nBegin trees;\ntree 1 = {t};\nEnd;\n")
+    return str(path)
+
+
+def test_time_tree_replaces_the_substitution_tree_in_the_figure(finished_run, dataset, tmp_path):
+    from phyloweave import plot
+    ids = [r["genome"] for r in table(os.path.join(finished_run, "genomes.tsv"))]
+    run = plot.Run(finished_run, ids, {})
+    assert plot.weave(run, str(tmp_path / "subst"))["tree_unit"] == "subst. per site"
+    dated = _ultrametric(ids, tmp_path / "dated.timetree.nex")
+    info = plot.weave(run, str(tmp_path / "dated"), time_tree=dated)
+    assert info["tree_unit"] == "million years" and info["rows"][0] == ids[0]
+    assert (tmp_path / "dated.pdf").stat().st_size > 0
+
+
+def test_time_tree_with_other_genomes_or_undated_is_refused(dataset, tmp_path):
+    import pytest
+    from phyloweave.cli import main
+    g = dataset["genomes"]
+    undated = tmp_path / "undated.nwk"
+    undated.write_text("(A:0.1,B:0.3);\n")
+    cases = [(_ultrametric(["A", "Bogus"], tmp_path / "bad.nex"), ["missing: B", "Bogus"]),
+             (str(undated), ["not all at the same age"])]
+    for k, (tree_file, words) in enumerate(cases):
+        with pytest.raises(SystemExit) as err:
+            main(["-g", g["A"], g["B"], "-p", dataset["proteins"], "-o", str(tmp_path / f"x{k}"),
+                  "--time-tree", tree_file])
+        assert all(w in str(err.value.code) for w in words)
+        assert not (tmp_path / f"x{k}" / "work" / "miniprot").exists()
+
+
 def _fasta(path):
     from phyloweave.util import read_fasta
     return list(read_fasta(str(path)))

@@ -60,6 +60,11 @@ def main(argv=None) -> int:
                          "oriented and ordered like those of the first genome (standardized/)")
     ap.add_argument("--no-chr-labels", action="store_true",
                     help="leave the chromosome names off the main figure")
+    ap.add_argument("--time-tree", metavar="TREE",
+                    help="dated tree of the same genomes in million years, such as the "
+                         "*.timetree.nex of IQ-TREE --date (see Dating the tree in "
+                         "docs/methods.md), drawn in the main figure instead of the "
+                         "substitution tree")
     ap.add_argument("--identity", action="store_true",
                     help="also align syntenic regions (minimap2) and plot nucleotide "
                          "identity along chromosomes; slow on large genomes")
@@ -75,7 +80,8 @@ def main(argv=None) -> int:
                  names=read_names(a.names) if a.names else {},
                  identity=a.identity, standardize=a.standardize,
                  subgenomes=a.subgenomes or "",
-                 chr_labels=not a.no_chr_labels, force=a.force,
+                 chr_labels=not a.no_chr_labels, time_tree=a.time_tree or "",
+                 force=a.force,
                  verbose=a.verbose)
     check_inputs(cfg)
     run_all(cfg)

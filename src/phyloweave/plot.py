@@ -149,12 +149,9 @@ class Run:
                     out[(f[1], f[0]) if sw else (f[0], f[1])] = float(f[4])
         return out
 
-    def tree(self):
-        p = os.path.join(self.dir, "tree", "species_tree.nwk")
-        if os.path.exists(p):
-            with open(p) as fh:
-                return newick.parse(fh.read())
-        return None
+    def tree(self, path: str | None = None):
+        p = path or os.path.join(self.dir, "tree", "species_tree.nwk")
+        return newick.read_file(p) if os.path.exists(p) else None
 
 
 # ------------------------------------------------------------------ weave
@@ -205,10 +202,12 @@ def _nice(v: float) -> float:
     return 10 ** k
 
 
-def weave(run: Run, stem: str, chr_labels: bool = True) -> dict:
-    """Tree, chromosomes and synteny ribbons in one figure."""
+def weave(run: Run, stem: str, chr_labels: bool = True, time_tree: str | None = None) -> dict:
+    """Tree, chromosomes and synteny ribbons in one figure. The tree is the species tree, or
+    a dated tree of the same genomes (time_tree, branch lengths in million years)."""
     _style()
-    tree = run.tree()
+    tree = run.tree(time_tree)
+    tree_unit = "million years" if time_tree else "subst. per site"
     ref = run.ids[0]
     if tree is not None:
         # rotate branches (this changes no relationship) so the first genome is the top row
@@ -413,9 +412,9 @@ def weave(run: Run, stem: str, chr_labels: bool = True) -> dict:
                          ls=(0, (1, 2)))
         sb = _nice(depth * 0.4)
         lab.plot([2.0, 2.0 + sb * sx], [yb, yb], color=DARK, lw=0.8, clip_on=False)
-        lab.text(2.0, yb + 1.0 / row_mm, f"{sb:g} subst. per site", ha="left", va="top",
+        lab.text(2.0, yb + 1.0 / row_mm, f"{sb:g} {tree_unit}", ha="left", va="top",
                  fontsize=6, clip_on=False)
-        info["tree_scale"] = sb
+        info["tree_scale"], info["tree_unit"] = sb, tree_unit
     _save(fig, stem)
     info["drawn_sequences"] = {g: len(seqs[g]) for g in order}
     return info

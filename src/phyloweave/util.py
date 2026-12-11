@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from typing import NoReturn
 
 _T0 = time.time()
 _LOG_FILE = None
@@ -52,7 +53,7 @@ def tool_versions() -> dict:
     return out
 
 
-def die(msg: str) -> None:
+def die(msg: str) -> NoReturn:
     if _LOG_FILE is not None:
         _LOG_FILE.write(f"error: {msg}\n")
         _LOG_FILE.flush()

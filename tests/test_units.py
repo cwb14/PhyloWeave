@@ -506,3 +506,38 @@ def test_tree_of_an_older_version_is_built_again(tmp_path, monkeypatch):
     stats.write_text(json.dumps({"key": {"ids": ["A", "B", "C"], "outgroup": [],
                                          "method": tree.CACHE_VERSION}, "stats": {"status": "ok"}}))
     assert pipeline.stage_tree(cfg) == {"status": "ok"}
+
+
+# ---------------------------------------------------------------- chronogram
+
+DATED_NEXUS = """#NEXUS
+Begin trees;
+tree 1 = (((A[&date=0]:10,B[&date=0]:10)1[&date="-10",CI_height={8,12},CI_date="{-12,-8}"]:20,C[&date=0]:30)1[&date="-30",CI_height={30,30},CI_date="{-30,-30}"]:20,D[&date=0]:50)[&date="-50"];
+End;
+"""
+
+
+def test_chronogram_reads_ages_and_intervals_and_draws(tmp_path):
+    from phyloweave import chronogram
+    nex = tmp_path / "dated.timetree.nex"
+    nex.write_text(DATED_NEXUS)
+    dates = tmp_path / "dates.tsv"
+    dates.write_text("A,C\t-30\n")
+    tree, age = chronogram.read(str(nex))
+    assert age[tree.common_ancestor("A", "B")] == (10.0, 8.0, 12.0)
+    assert age[tree.root][0] == 50.0
+    info = chronogram.draw(str(nex), str(tmp_path / "chrono"), chronogram.read_dates(str(dates)))
+    assert (info["tips"], info["root_age"], info["fixed"]) == (4, 50.0, 1)
+    assert (tmp_path / "chrono.pdf").stat().st_size > 0
+    assert (tmp_path / "chrono.png").stat().st_size > 0
+
+
+def test_tree_file_reads_newick_and_iqtree_nexus(tmp_path):
+    nex = tmp_path / "dated.timetree.nex"
+    nex.write_text(DATED_NEXUS)
+    t = newick.read_file(str(nex))
+    assert sorted(t.leaf_names()) == ["A", "B", "C", "D"]
+    assert newick.tip_depths(t) == {"A": 50.0, "B": 50.0, "C": 50.0, "D": 50.0}
+    nwk = tmp_path / "t.nwk"
+    nwk.write_text("((A:1,B:2):1,C:3);\n")
+    assert newick.tip_depths(newick.read_file(str(nwk))) == {"A": 2.0, "B": 3.0, "C": 3.0}

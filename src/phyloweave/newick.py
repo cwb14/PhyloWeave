@@ -1,6 +1,8 @@
 """A small tree type: read and write Newick, root, ladderize, compare branches."""
 from __future__ import annotations
 
+import re
+
 
 class Node:
     __slots__ = ("name", "length", "support", "children", "parent", "note")
@@ -80,6 +82,29 @@ def parse(text: str) -> Node:
             _label(cur, text[i:j].strip())
             i = j
     return root
+
+
+def read_file(path: str) -> Node:
+    """The tree in a Newick file, or the first tree of a NEXUS file (such as the
+    *.timetree.nex of IQ-TREE's dating, whose branch lengths are times)."""
+    with open(path) as fh:
+        text = fh.read()
+    if text.lstrip().upper().startswith("#NEXUS"):
+        m = re.search(r"^\s*tree\s[^=]*=\s*(?:\[&[RU]\]\s*)?([^;]*;)", text, re.I | re.M)
+        if m is None:
+            raise ValueError("no tree in the NEXUS file")
+        text = m.group(1)
+    return parse(text)
+
+
+def tip_depths(root: Node) -> dict:
+    """Sum of branch lengths from the root to every tip."""
+    depth, out = {}, {}
+    for n in root.walk():
+        depth[id(n)] = (depth[id(n.parent)] if n.parent is not None else 0.0) + (n.length or 0.0)
+        if n.is_leaf:
+            out[n.name] = depth[id(n)]
+    return out
 
 
 def _label(node: Node, label: str) -> None:

@@ -99,6 +99,16 @@ iqtree -s results/tree/fourfold_sites.fa -te results/tree/species_tree.nwk -m GT
 
 Two things to keep in mind. The intervals reflect the noise in the branch lengths, not the uncertainty of the ages you entered. And the method expects lineages to evolve at broadly similar rates; when they clearly do not (annuals against trees, for example), give the same two files to a relaxed-clock program such as MCMCtree.
 
+**Choosing the split ages.** Take them from a published dated tree of the group, ideally one built from nuclear genes. Fix the deepest splits outside the clade you study, and compare the ages the dating gives the rest with those of the same source. Published ages differ between studies, mostly through their fossils, so a second published set shows how far your dates can move. An allopolyploid given as one file stands for one of its two ancestries, so its split from a relative dates that ancestry, not the species.
+
+**Drawing it.** This writes `chronogram.pdf` and `chronogram.png`, with each split at its age, its interval as a bar and a diamond where you gave the age:
+
+```bash
+python -m phyloweave.chronogram dated.timetree.nex -o chronogram --dates splits.tsv
+```
+
+**In the main figure.** Rerun the same `phyloweave` command with `--time-tree dated.timetree.nex`. Only the figures are redrawn, with the dated tree and a scale bar in million years, so give the ages in million years as above. Use the `.nex` file; the branch lengths in `dated.timetree.nwk` are in substitutions.
+
 ## Reruns
 
 Each step writes its results once and reuses them when the same command is run again, so an interrupted run resumes and a genome can be added without redoing the others. Input files are recognized by their content: if a genome, the protein file or the `--subgenomes` table has changed since the output directory was made, PhyloWeave stops and asks for a new directory or `--force`, which starts over. A subgenome counts as changed when it holds other sequences than before. An output directory made with version 1.0 gets its tree built again; everything else in it is reused.
@@ -141,7 +151,7 @@ Each step writes its results once and reuses them when the same command is run a
 
 Things PhyloWeave leaves to you or to other tools:
 
-- **Dates.** No time axis is drawn. [Dating the tree](#dating-the-tree) shows how to get one.
+- **Dates.** PhyloWeave does not date the tree. [Dating the tree](#dating-the-tree) shows how, and how to draw the result.
 - **Getting the genomes.** PhyloWeave starts from FASTA files on disk. It does not download assemblies or choose among several assemblies of a species.
 - **Converting annotations.** `--standardize` rewrites the genome sequences only. A GFF or BED that belongs to a reversed chromosome is not converted.
 - **Hand-set figure layout.** Which sequences are drawn, and their order and direction, are chosen automatically, and the rows follow the tree. To leave a sequence out, remove it from the FASTA. The PDFs are vector files with editable text for final touches.
