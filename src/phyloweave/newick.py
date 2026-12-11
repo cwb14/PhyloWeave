@@ -107,6 +107,45 @@ def tip_depths(root: Node) -> dict:
     return out
 
 
+SAME_AGE = 0.01        # tips of a dated tree end within 1% of its depth of one another
+_DATE = re.compile(r'(?<![A-Za-z_])date="?(-?[\d.eE+-]+)"?')
+_CI = re.compile(r'CI_date="?\{(-?[\d.eE+-]+),\s*(-?[\d.eE+-]+)\}"?')
+
+
+def ages(root: Node) -> dict:
+    """For every node of a dated tree, id(node) -> (age, interval low, interval high). Ages
+    count back from the tips, in the unit of the branch lengths: they are the dates IQ-TREE's
+    dating writes on the nodes, or else are measured along the branches. The interval is the
+    one it writes with --date-ci (CI_date), or None, None."""
+    nodes = list(root.walk())
+    depth = {}
+    for n in nodes:
+        depth[id(n)] = (depth[id(n.parent)] if n.parent is not None else 0.0) + (n.length or 0.0)
+    tips = [depth[id(n)] for n in nodes if n.is_leaf]
+    if max(tips) <= 0 or max(tips) - min(tips) > SAME_AGE * max(tips):
+        raise ValueError("the tips are not all at the same age")
+    date = {id(n): float(m.group(1)) for n in nodes if (m := _DATE.search(n.note or ""))}
+    now = max(date[id(n)] for n in nodes if n.is_leaf) if len(date) == len(nodes) else None
+    out = {}
+    for n in nodes:
+        if n.is_leaf:
+            out[id(n)] = (0.0, None, None)
+            continue
+        age = max(tips) - depth[id(n)] if now is None else now - date[id(n)]
+        ci = _CI.search(n.note or "")
+        if ci is None or id(n) not in date:
+            out[id(n)] = (age, None, None)
+        else:           # the interval is in dates; ages run the other way
+            first, last = float(ci.group(1)), float(ci.group(2))
+            out[id(n)] = (age, age - (last - date[id(n)]), age + (date[id(n)] - first))
+    return out
+
+
+def mrca(root: Node, names) -> Node:
+    """The smallest clade that holds all the named tips."""
+    return _mrca(root, set(names))[0]
+
+
 def _label(node: Node, label: str) -> None:
     if node.children:
         try:

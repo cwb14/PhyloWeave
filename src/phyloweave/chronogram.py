@@ -9,7 +9,6 @@ example:
 from __future__ import annotations
 
 import argparse
-import re
 import sys
 
 import matplotlib
@@ -17,32 +16,20 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-from . import __version__  # noqa: E402
-from .plot import DARK, MM, OKABE_ITO, WIDTH_MM, _nice, _save, _style  # noqa: E402
+from . import __version__, newick  # noqa: E402
+from .plot import MM, WIDTH_MM, _save, _style, dated_tree, given_ages  # noqa: E402
 from .util import die, log  # noqa: E402
-
-_DATE = re.compile(r'(?<![A-Za-z_])date="?(-?[\d.eE+-]+)"?')
-_CI = re.compile(r'CI_date="\{(-?[\d.eE+-]+),\s*(-?[\d.eE+-]+)\}"')
 
 
 def read(path: str):
-    """The tree and, for every node, (age, interval low, interval high). Ages count back from
-    the youngest tip, in the unit of the dates given to IQ-TREE."""
-    from Bio import Phylo
+    """The tree and, for every node, id(node) -> (age, interval low, interval high). Ages count
+    back from the tips, in the unit of the dates given to IQ-TREE."""
     try:
-        tree = Phylo.read(path, "nexus")
-    except Exception as e:      # not NEXUS, or not one tree
-        die(f"{path}: cannot be read as a NEXUS tree ({e})")
-    dates = {}
-    for cl in tree.find_clades():
-        c = cl.comment or ""
-        d, ci = _DATE.search(c), _CI.search(c)
-        if d is None:
-            die(f"{path}: a node has no date; give the *.timetree.nex written by IQ-TREE --date")
-        lo, hi = (float(ci.group(1)), float(ci.group(2))) if ci else (float(d.group(1)),) * 2
-        dates[cl] = (float(d.group(1)), lo, hi)
-    now = max(dates[t][0] for t in tree.get_terminals())
-    return tree, {cl: (now - d, now - hi, now - lo) for cl, (d, lo, hi) in dates.items()}
+        tree = newick.read_file(path)
+        return tree, newick.ages(tree)
+    except Exception as e:      # unreadable file, broken tree, or tips at different ages
+        die(f"{path}: cannot be read as a dated tree ({e}); give the *.timetree.nex written "
+            f"by IQ-TREE --date")
 
 
 def read_dates(path: str) -> list:
@@ -60,58 +47,40 @@ def draw(path: str, stem: str, dates: list | None = None, names: dict | None = N
     """Write stem.pdf and stem.png; return the numbers drawn."""
     tree, age = read(path)
     names = names or {}
-    tips = tree.get_terminals()
+    tips = tree.leaves()
     tip_names = {t.name for t in tips}
-    fixed = set()
+    fixed = given_ages(tree, age)
     for taxa in dates or []:
         unknown = [x for x in taxa if x not in tip_names]
         if unknown:
             die(f"--dates names {', '.join(unknown)}, which is not in the tree")
-        fixed.add(tree.common_ancestor(*taxa))
+        fixed.add(id(newick.mrca(tree, taxa)))
 
     _style()
     labels = [names.get(t.name) or t.name.replace("_", " ") for t in tips]
     n = len(tips)
-    root = age[tree.root][0]
     h_mm = max(45.0, 4.2 * n + 16)
     label_mm = max(len(s) for s in labels) * 1.3 + 4       # 7 pt, about 1.3 mm per character
     fig = plt.figure(figsize=(WIDTH_MM * MM, h_mm * MM))
     ax = fig.add_axes([4 / WIDTH_MM, 12 / h_mm, 1 - (label_mm + 4) / WIDTH_MM, 1 - 15 / h_mm])
-    y = {t: float(i) for i, t in enumerate(tips)}
-    for cl in tree.get_nonterminals(order="postorder"):
-        ys = [y[c] for c in cl.clades]
-        y[cl] = (min(ys) + max(ys)) / 2
-    for cl in tree.find_clades():
-        x = age[cl][0]
-        for c in cl.clades:
-            ax.plot([age[c][0], x], [y[c]] * 2, color=DARK, lw=0.8, solid_capstyle="butt")
-        if cl.clades:
-            ax.plot([x, x], [y[cl.clades[0]], y[cl.clades[-1]]], color=DARK, lw=0.8)
-            lo, hi = age[cl][1], age[cl][2]
-            if hi > lo:
-                ax.plot([lo, hi], [y[cl]] * 2, color=OKABE_ITO[0], lw=3, alpha=0.35,
-                        solid_capstyle="butt")
-            if cl in fixed:
-                ax.plot(x, y[cl], marker="D", color=OKABE_ITO[1], ms=3.5, zorder=5)
-    for t, text in zip(tips, labels):
-        ax.annotate(text, (0, y[t]), xytext=(3, 0), textcoords="offset points", va="center",
-                    ha="left", annotation_clip=False)
-    step = _nice(root / 4) or 1.0
-    ticks = [i * step for i in range(int(root * 1.03 / step) + 1)]
-    ax.set_xlim(root * 1.03, 0)
+    y = {id(t): float(i) for i, t in enumerate(tips)}
+    for node in reversed(list(tree.walk())):
+        if node.children:
+            ys = [y[id(c)] for c in node.children]
+            y[id(node)] = (min(ys) + max(ys)) / 2
+    dated_tree(ax, tree, age, y, fixed)
     ax.set_ylim(n - 0.5, -0.5)
-    ax.set_xticks(ticks)
-    ax.set_xticklabels([f"{v:g}" for v in ticks])
-    ax.set_yticks([])
-    ax.spines["left"].set_visible(False)
-    ax.spines["bottom"].set_bounds(0, max(ticks[-1], root))
-    ax.set_xlabel("Million years ago")
+    for t, text in zip(tips, labels):
+        ax.annotate(text, (0, y[id(t)]), xytext=(3, 0), textcoords="offset points", va="center",
+                    ha="left", annotation_clip=False)
     _save(fig, stem)
     splits = []        # each split named by one tip on either side, as in an IQ-TREE date file
-    for cl in tree.get_nonterminals():
-        pair = f"{cl.clades[0].get_terminals()[0].name},{cl.clades[-1].get_terminals()[0].name}"
-        splits.append((pair, *age[cl], cl in fixed))
-    return {"tips": n, "root_age": root, "fixed": len(fixed), "splits": splits}
+    for node in tree.walk():
+        if node.children:
+            pair = f"{node.children[0].leaves()[0].name},{node.children[-1].leaves()[0].name}"
+            lo, hi = age[id(node)][1:]
+            splits.append((pair, age[id(node)][0], lo, hi, id(node) in fixed))
+    return {"tips": n, "root_age": age[id(tree)][0], "fixed": len(fixed), "splits": splits}
 
 
 def main(argv=None) -> int:
@@ -122,7 +91,8 @@ def main(argv=None) -> int:
     ap.add_argument("-o", "--out", default="chronogram", metavar="STEM",
                     help="writes STEM.pdf and STEM.png (default: chronogram)")
     ap.add_argument("--dates", metavar="TSV",
-                    help="the date file given to IQ-TREE; its splits are marked with a diamond")
+                    help="the date file given to IQ-TREE; its splits are marked with a diamond "
+                         "(not needed for splits given one age: the tree shows those)")
     ap.add_argument("--names", metavar="TSV",
                     help="two columns (genome ID, display name) for the labels, as in phyloweave")
     ap.add_argument("-v", "--verbose", action="store_true",
@@ -136,7 +106,8 @@ def main(argv=None) -> int:
         f"{info['fixed']} split(s) with a given age; wrote {a.out}.pdf and {a.out}.png")
     if a.verbose:
         for pair, mid, lo, hi, fixed in sorted(info["splits"], key=lambda s: -s[1]):
-            log(f"  {mid:.4g}\t{'given' if fixed else f'{lo:.4g}-{hi:.4g}'}\t{pair}")
+            span = "given" if fixed else "no interval" if lo is None else f"{lo:.4g}-{hi:.4g}"
+            log(f"  {mid:.4g}\t{span}\t{pair}")
     return 0
 
 

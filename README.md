@@ -42,7 +42,7 @@ phyloweave -g genomes/*.fa -p relative_proteins.faa -o results -t 32
 - `--identity` adds nucleotide identity along chromosomes.
 - `--names names.tsv` (genome name, display name) changes the labels in the figures.
 - `--no-chr-labels` leaves the chromosome names off the main figure.
-- `--time-tree dated.timetree.nex` draws a dated tree in the main figure (see [Dating the tree](docs/methods.md#dating-the-tree)).
+- `--time-tree dated.timetree.nex` draws a dated tree in the main figure, on a time axis with the interval of every split (see [Dating the tree](docs/methods.md#dating-the-tree)).
 - `--standardize` also writes a copy of every genome with its chromosomes named, oriented and ordered like those of the first genome.
 - `--subgenomes table.tsv` divides a polyploid into its subgenomes (see [Polyploids](#polyploids)).
 

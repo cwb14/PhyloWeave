@@ -101,13 +101,13 @@ Two things to keep in mind. The intervals reflect the noise in the branch length
 
 **Choosing the split ages.** Take them from a published dated tree of the group, ideally one built from nuclear genes. Fix the deepest splits outside the clade you study, and compare the ages the dating gives the rest with those of the same source. Published ages differ between studies, mostly through their fossils, so a second published set shows how far your dates can move. An allopolyploid given as one file stands for one of its two ancestries, so its split from a relative dates that ancestry, not the species.
 
-**Drawing it.** This writes `chronogram.pdf` and `chronogram.png`, with each split at its age, its interval as a bar and a diamond where you gave the age:
+**Drawing it.** This writes `chronogram.pdf` and `chronogram.png`, with each split at its age, its interval as a bar and a diamond where you gave the age (a split with an interval of no width; `--dates` also marks splits given as a range):
 
 ```bash
 python -m phyloweave.chronogram dated.timetree.nex -o chronogram --dates splits.tsv
 ```
 
-**In the main figure.** Rerun the same `phyloweave` command with `--time-tree dated.timetree.nex`. Only the figures are redrawn, with the dated tree and a scale bar in million years, so give the ages in million years as above. Use the `.nex` file; the branch lengths in `dated.timetree.nwk` are in substitutions.
+**In the main figure.** Rerun the same `phyloweave` command with `--time-tree dated.timetree.nex`. Only the figures are redrawn. The main figure then shows the dated tree on a time axis, drawn as in the chronogram: each split at its age, its interval as a bar and a diamond where you gave the age. The axis reads million years ago, so give the ages in million years as above. Use the `.nex` file; the branch lengths in `dated.timetree.nwk` are in substitutions.
 
 ## Reruns
 

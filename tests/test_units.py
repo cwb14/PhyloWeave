@@ -524,8 +524,12 @@ def test_chronogram_reads_ages_and_intervals_and_draws(tmp_path):
     dates = tmp_path / "dates.tsv"
     dates.write_text("A,C\t-30\n")
     tree, age = chronogram.read(str(nex))
-    assert age[tree.common_ancestor("A", "B")] == (10.0, 8.0, 12.0)
-    assert age[tree.root][0] == 50.0
+    assert age[id(newick.mrca(tree, ["A", "B"]))] == (10.0, 8.0, 12.0)
+    assert age[id(tree)] == (50.0, None, None)
+    # a split whose age was given has an interval of no width: found without the date file
+    from phyloweave.plot import given_ages
+    assert given_ages(tree, age) == {id(newick.mrca(tree, ["A", "C"]))}
+    assert chronogram.draw(str(nex), str(tmp_path / "plain"))["fixed"] == 1
     info = chronogram.draw(str(nex), str(tmp_path / "chrono"), chronogram.read_dates(str(dates)))
     assert (info["tips"], info["root_age"], info["fixed"]) == (4, 50.0, 1)
     assert (tmp_path / "chrono.pdf").stat().st_size > 0
@@ -541,3 +545,9 @@ def test_tree_file_reads_newick_and_iqtree_nexus(tmp_path):
     nwk = tmp_path / "t.nwk"
     nwk.write_text("((A:1,B:2):1,C:3);\n")
     assert newick.tip_depths(newick.read_file(str(nwk))) == {"A": 2.0, "B": 3.0, "C": 3.0}
+    with pytest.raises(ValueError, match="not all at the same age"):
+        newick.ages(newick.read_file(str(nwk)))
+    nwk.write_text("((A:1,B:1):2,C:3);\n")           # a dated tree without intervals
+    t = newick.read_file(str(nwk))
+    assert sorted(newick.ages(t).values(), key=lambda v: v[0]) == [(0.0, None, None)] * 3 + [
+        (1.0, None, None), (3.0, None, None)]

@@ -121,8 +121,9 @@ def check_inputs(cfg: Config) -> None:
             die(f"--time-tree {cfg.time_tree} must hold each genome ID once"
                 + (f"; missing: {', '.join(missing)}" if missing else "")
                 + (f"; not a genome ID: {', '.join(extra)}" if extra else ""))
-        depth = newick.tip_depths(dated).values()
-        if max(depth) <= 0 or max(depth) - min(depth) > 0.01 * max(depth):
+        try:
+            newick.ages(dated)
+        except ValueError:
             die(f"--time-tree {cfg.time_tree}: the tips are not all at the same age, so it is "
                 f"not a dated tree; give the *.timetree.nex that IQ-TREE writes with --date")
     if cfg.force:                       # recompute everything: start from an empty run

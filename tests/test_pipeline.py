@@ -295,7 +295,18 @@ def test_time_tree_replaces_the_substitution_tree_in_the_figure(finished_run, da
     dated = _ultrametric(ids, tmp_path / "dated.timetree.nex")
     info = plot.weave(run, str(tmp_path / "dated"), time_tree=dated)
     assert info["tree_unit"] == "million years" and info["rows"][0] == ids[0]
+    assert (info["root_age"], info["intervals"], info["given_ages"]) == (len(ids) - 1, 0, 0)
     assert (tmp_path / "dated.pdf").stat().st_size > 0
+    # with the intervals of IQ-TREE's dating: one bar per split, a diamond at the given age
+    t, h = f"({ids[0]}[&date=0]:1,{ids[1]}[&date=0]:1)", 1
+    for g in ids[2:]:
+        note = f'[&date="-{h}",CI_date="{{-{h + 0.5},-{h - 0.5}}}"]'
+        t, h = f"({t}{note}:1,{g}[&date=0]:{h + 1})", h + 1
+    nex = tmp_path / "ci.timetree.nex"
+    nex.write_text(f'#NEXUS\nBegin trees;\ntree 1 = {t}[&date="-{h}",CI_date="{{-{h},-{h}}}"];'
+                   f"\nEnd;\n")
+    info = plot.weave(run, str(tmp_path / "ci"), time_tree=str(nex))
+    assert (info["root_age"], info["intervals"], info["given_ages"]) == (h, len(ids) - 2, 1)
 
 
 def test_time_tree_with_other_genomes_or_undated_is_refused(dataset, tmp_path):

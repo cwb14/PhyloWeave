@@ -25,6 +25,7 @@ from .util import MIN_SEQ_SHARE  # noqa: E402
 
 MM = 1 / 25.4
 WIDTH_MM = 180          # full page width of most journals
+TREE_MM = 30            # width of the tree in the main figure
 MAX_SEQS = 40           # at most 40 sequences per genome are drawn (the largest shares)
 MIN_RUN = 4             # shortest run of anchors drawn as its own ribbon (= smallest block)
 OKABE_ITO = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#F0E442"]
@@ -202,9 +203,46 @@ def _nice(v: float) -> float:
     return 10 ** k
 
 
+def given_ages(tree, age: dict) -> set:
+    """Splits whose age was given to the dating: those it wrote an interval of no width for."""
+    return {id(n) for n in tree.walk()
+            if n.children and age[id(n)][1] is not None and age[id(n)][2] <= age[id(n)][1]}
+
+
+def dated_tree(ax, tree, age: dict, y: dict, given: set) -> None:
+    """Draw a dated tree on a time axis: every split at its age, its interval as a pale bar,
+    a diamond where the age was given. age is newick.ages(tree); y gives each node's row."""
+    for node in tree.walk():
+        x, lo, hi = age[id(node)]
+        if node.parent is not None:
+            ax.plot([age[id(node.parent)][0], x], [y[id(node)]] * 2, color=DARK, lw=0.8,
+                    solid_capstyle="butt")
+        if node.children:
+            ys = [y[id(c)] for c in node.children]
+            ax.plot([x, x], [min(ys), max(ys)], color=DARK, lw=0.8)
+            if lo is not None and hi > lo:
+                ax.plot([lo, hi], [y[id(node)]] * 2, color=OKABE_ITO[0], lw=3, alpha=0.35,
+                        solid_capstyle="butt")
+            if id(node) in given:
+                ax.plot(x, y[id(node)], marker="D", color=OKABE_ITO[1], ms=3.5, zorder=5,
+                        clip_on=False)
+    root = age[id(tree)][0]
+    oldest = max([root] + [hi for _, _, hi in age.values() if hi is not None])
+    step = _nice(root / 4) or 1.0
+    ticks = [i * step for i in range(int(oldest * 1.03 / step) + 1)]
+    ax.set_xlim(oldest * 1.03, 0)
+    ax.set_xticks(ticks)
+    ax.set_xticklabels([f"{v:g}" for v in ticks])
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+    ax.spines["bottom"].set_bounds(0, max(ticks[-1], root))
+    ax.set_xlabel("Million years ago")
+
+
 def weave(run: Run, stem: str, chr_labels: bool = True, time_tree: str | None = None) -> dict:
     """Tree, chromosomes and synteny ribbons in one figure. The tree is the species tree, or
-    a dated tree of the same genomes (time_tree, branch lengths in million years)."""
+    a dated tree of the same genomes (time_tree, branch lengths in million years), drawn on
+    a time axis with the interval of every split."""
     _style()
     tree = run.tree(time_tree)
     tree_unit = "million years" if time_tree else "subst. per site"
@@ -284,11 +322,12 @@ def weave(run: Run, stem: str, chr_labels: bool = True, time_tree: str | None = 
 
     # figure: one y unit is one row spacing (row_mm millimetres)
     row_mm = min(24.0, max(9.0, 200.0 / max(n, 1)))
-    pad_mm, bottom_mm, top_mm = 5.0, 9.0, 1.0
+    pad_mm, bottom_mm, top_mm = 5.0, 10.0 if time_tree else 9.0, 1.0
     height_mm = row_mm * (n - 1) + 2 * pad_mm + bottom_mm + top_mm
     fig = plt.figure(figsize=(WIDTH_MM * MM, height_mm * MM))
     label_w = max(len(run.label(g)) for g in order) * 1.25 + 3          # mm, 7 pt text
-    tree_w = 30.0 if tree is not None else 0.0
+    # a dated tree is read against its axis, so it gets twice the room
+    tree_w = 0.0 if tree is None else TREE_MM * 2 if time_tree else TREE_MM
     left = (tree_w + label_w + 3) / WIDTH_MM
     bottom, top = bottom_mm / height_mm, 1 - top_mm / height_mm
     ax = fig.add_axes([left, bottom, 1 - left - 0.01, top - bottom])
@@ -389,7 +428,25 @@ def weave(run: Run, stem: str, chr_labels: bool = True, time_tree: str | None = 
     for i, g in enumerate(order):
         lab.text(x_label, i, run.label(g), ha="left", va="center", fontsize=7)
     info = {"genomes": n, "reference": ref, "rows": order, "chromosome_labels": n_labels}
-    if tree is not None:
+    if time_tree:
+        _, ty = _tree_layout(tree, order)
+        age = newick.ages(tree)
+        given = given_ages(tree, age)
+        # the tips, at age 0, end just before the genome labels
+        tax = fig.add_axes([2.0 / WIDTH_MM, bottom, (x_label - 3.0) / WIDTH_MM, top - bottom])
+        tax.patch.set_visible(False)
+        dated_tree(tax, tree, age, ty, given)
+        tax.set_ylim(y0, y1)
+        for node in tree.walk():
+            if node.children and node.parent is not None and node.support is not None \
+                    and node.support < 0.95:
+                tax.annotate(f"{node.support:.2f}" if node.support < 0.945
+                             else f"{node.support:.3f}", (age[id(node)][0], ty[id(node)]),
+                             xytext=(-1.2, 1.2), textcoords="offset points", ha="right",
+                             va="bottom", fontsize=5, color="#B00020")
+        info.update(tree_unit=tree_unit, root_age=age[id(tree)][0], given_ages=len(given),
+                    intervals=sum(1 for _, lo, hi in age.values() if lo is not None and hi > lo))
+    elif tree is not None:
         tx, ty = _tree_layout(tree, order)
         depth = max(tx.values()) or 1.0
         sx = (tree_w - 4.0) / depth
