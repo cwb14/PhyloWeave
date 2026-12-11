@@ -158,7 +158,7 @@ def dataset(tmp_path_factory):
 
 
 def tools_available() -> bool:
-    return all(shutil.which(t) for t in ("miniprot", "mafft", "trimal", "iqtree", "wastral",
+    return all(shutil.which(t) for t in ("miniprot", "mafft", "trimal", "iqtree", "astral-pro3",
                                          "KaKs_Calculator", "minimap2"))
 
 

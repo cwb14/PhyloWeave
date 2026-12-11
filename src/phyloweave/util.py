@@ -34,7 +34,7 @@ def log(msg: str, show: bool = True) -> None:
 def tool_versions() -> dict:
     """Version string of each external program (empty when it cannot be read)."""
     probes = {"miniprot": ["--version"], "mafft": ["--version"], "trimal": ["--version"],
-              "iqtree": ["--version"], "wastral": ["-h"], "KaKs_Calculator": ["-h"]}
+              "iqtree": ["--version"], "astral-pro3": ["-h"], "KaKs_Calculator": ["-h"]}
     out = {}
     for tool, args in probes.items():
         exe = shutil.which(tool)
@@ -86,10 +86,13 @@ def run_cmd(cmd, stdout=None, stderr_path: str | None = None, verbose: bool = Fa
         die(f"command failed (exit {p.returncode}): {' '.join(map(str, cmd))}\n{tail}")
 
 
-def open_maybe_gz(path: str, mode: str = "rt"):
+def path_is_gzip(path: str) -> bool:
     with open(path, "rb") as fh:
-        magic = fh.read(2)
-    if magic == b"\x1f\x8b":
+        return fh.read(2) == b"\x1f\x8b"
+
+
+def open_maybe_gz(path: str, mode: str = "rt"):
+    if path_is_gzip(path):
         return gzip.open(path, mode)
     return open(path, mode)
 
@@ -135,6 +138,9 @@ def write_atomic(path: str, text: str) -> None:
 def wrap(seq: str, width: int = 80) -> str:
     return "\n".join(seq[i:i + width] for i in range(0, len(seq), width))
 
+
+MIN_SEQ_SHARE = 0.01    # a sequence with < 1% of a genome's syntenic genes is a stray scaffold,
+                        # not a chromosome: it is not drawn and not renamed
 
 FASTA_SUFFIXES = (".fa", ".fasta", ".fna", ".fas", ".faa", ".pep")
 

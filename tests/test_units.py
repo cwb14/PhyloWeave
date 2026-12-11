@@ -322,3 +322,187 @@ def test_identity_counts_overlapping_alignments_once():
     whole = defaultdict(lambda: [0, 0, 0])
     identity._tally(150, ":60*ac:139-gg:98", 1000, whole, "chr")
     assert whole[("chr", 0)] == [60 + 139 + 98, 1, 1]
+
+
+def test_revcomp_keeps_case_and_ambiguity_codes():
+    from phyloweave.standardize import revcomp
+    assert revcomp("ACGTacgtNnRY") == "RYnNacgtACGT"
+    assert revcomp(revcomp("GATTACAnnnKMSWBDHV")) == "GATTACAnnnKMSWBDHV"
+
+
+def test_suffixes_run_past_z():
+    from phyloweave.standardize import _suffix
+    assert [_suffix(k) for k in (0, 1, 25, 26, 27)] == ["a", "b", "z", "aa", "ab"]
+
+
+def test_match_genome_names_orients_and_leaves_strays_alone():
+    """Reference chrA, chrB. Target: x = chrB reversed; y1, y2 = two pieces of chrA (a fission);
+    'chrA' = a stray scaffold that happens to carry a reference name; z = no genes."""
+    from phyloweave.standardize import match_genome
+    ref_seqs = [("chrA", 10_000), ("chrB", 10_000)]
+    ref_genes = {f"a{i}": ("chrA", 100 * i) for i in range(100)}
+    ref_genes.update({f"b{i}": ("chrB", 100 * i) for i in range(100)})
+    seqs = [("x", 10_000), ("chrA", 500), ("y2", 5_000), ("y1", 5_000), ("z", 900)]
+    genes, anchors = {}, []
+    for i in range(100):
+        genes[f"x{i}"] = ("x", 9_900 - 100 * i)
+        anchors.append((f"b{i}", f"x{i}"))
+        piece = "y1" if i < 50 else "y2"
+        genes[f"y{i}"] = (piece, 100 * (i % 50))
+        anchors.append((f"a{i}", f"y{i}"))
+    genes["s0"] = ("chrA", 10)                      # one gene: under 1% of 201 syntenic genes
+    anchors.append(("b3", "s0"))
+    blocks = [("chrB", "x", 0, 10_000, "-"), ("chrA", "y1", 0, 5_000, "+"),
+              ("chrA", "y2", 0, 3_000, "+"), ("chrA", "y2", 3_000, 5_000, "-"),
+              ("chrB", "chrA", 0, 100, "+")]
+    rows = match_genome(ref_seqs, ref_genes, seqs, genes, anchors, blocks)
+    by = {r["sequence"]: r for r in rows}
+    assert [r["sequence"] for r in rows] == ["y1", "y2", "x", "chrA", "z"]     # reference order
+    assert (by["x"]["standard_name"], by["x"]["reversed"], by["x"]["opposite_share"]) == ("chrB", "yes", 1.0)
+    assert (by["y1"]["standard_name"], by["y2"]["standard_name"]) == ("chrA_a", "chrA_b")
+    assert (by["y2"]["reversed"], by["y2"]["opposite_share"]) == ("no", 0.4)   # an inversion inside
+    assert by["chrA"]["placed"] is False and by["chrA"]["reference_sequence"] == "chrB"
+    assert by["chrA"]["standard_name"] == "chrA"    # no new name is 'chrA' here, so it keeps its own
+    assert by["z"]["syntenic_genes"] == 0 and by["z"]["reference_sequence"] == "NA"
+    # the same stray scaffold must give way when a chromosome takes the name 'chrB'
+    seqs2 = [(("chrB" if s == "chrA" else s), n) for s, n in seqs]
+    genes2 = {g: (("chrB" if s == "chrA" else s), m) for g, (s, m) in genes.items()}
+    blocks2 = [(r, ("chrB" if s == "chrA" else s), a, b, o) for r, s, a, b, o in blocks]
+    by2 = {r["sequence"]: r for r in match_genome(ref_seqs, ref_genes, seqs2, genes2, anchors, blocks2)}
+    assert by2["x"]["standard_name"] == "chrB" and by2["chrB"]["standard_name"] == "chrB_unmatched"
+
+
+def _pattern(text, min_support=0.0):
+    from phyloweave.tree import GeneTree
+    names = [x for x in text.replace("(", " ").replace(")", " ").replace(",", " ").replace(";", " ").split()]
+    genome_of = {n.split(":")[0]: n[0] for n in names if n[0].isalpha()}
+    return GeneTree(text, genome_of, min_support).copy_pattern()
+
+
+def test_copy_pattern_tells_the_kinds_of_duplicate_apart():
+    """Genes are named genome letter + copy number; O and X are single-copy relatives."""
+    # copies of H are each other's closest relatives
+    assert _pattern("((H1:1,H2:1):1,A1:1,(C1:1,O1:1):1);") == {"H": ("together", None)}
+    # an allopolyploid: one copy with A, one with C
+    assert _pattern("((H1:1,A1:1):1,(H2:1,C1:2):1,O1:1);") == {"H": ("two", (("A",), ("C",)))}
+    # the same, read from a tree written with another root
+    assert _pattern("(A1:1,H1:1,((H2:1,C1:2):1,O1:1):1);") == {"H": ("two", (("A",), ("C",)))}
+    # a duplication shared by P and Q: each copy of one next to a copy of the other
+    shared = _pattern("((P1:1,Q1:1):1,(P2:1,Q2:1):1,O1:1);")
+    assert shared == {"P": ("shared", None), "Q": ("shared", None)}
+    # three allopolyploids that share subgenomes two by two: every one has two ancestries
+    tri = _pattern("((N1:1,J1:1):1,(N2:1,K1:1):1,((J2:1,K2:1):1,O1:1):1);")
+    assert tri == {"N": ("two", (("J",), ("K",))), "J": ("two", (("N",), ("K",))),
+                   "K": ("two", (("N",), ("J",)))}
+    # a hexaploid with three ancestries, and a tandem pair that counts as one copy
+    hexa = _pattern("(((W1:1,W4:1):1,A1:1):1,(W2:1,B1:1):1,((W3:1,D1:1):1,O1:1):1);")
+    assert hexa == {"W": ("two", (("A",), ("B",), ("D",)))}
+    # the genomes next to a copy are listed closest first, by branch length
+    assert _pattern("((H1:1,(X1:9,A1:1):1):1,(H2:1,C1:1):1,O1:1);") == {"H": ("two", (("A", "X"), ("C",)))}
+
+
+def test_copy_pattern_reads_only_supported_branches():
+    """P, Q and R share a duplication and are too close to resolve: the two unsupported
+    pairings (P1 with Q1, P2 with R2) must not be read as two ancestries."""
+    text = "(((P1:1,Q1:1)0.4:0.01,R1:1)1:5,((P2:1,R2:1)0.5:0.01,Q2:1)1:5,O1:1);"
+    assert _pattern(text)["P"] == ("two", (("Q",), ("R",)))
+    assert _pattern(text, 0.95) == {g: ("shared", None) for g in "PQR"}
+    # supported branches still count, and distances are kept when a branch is removed
+    allo = "(((H1:1,A1:1)1:1,B1:1)0.3:1,(H2:1,C1:2)0.99:1,O1:1);"
+    assert _pattern(allo, 0.95) == {"H": ("two", (("A",), ("C",)))}
+    # removing a branch must not change distances, however the tree happens to be written:
+    # A is closer to H1 (0.020) than B is (0.023), on both sides of the unsupported branch
+    for text in ("(((H1:0.01,A1:0.01)0.6:0.002,B1:0.011)1:0.05,(H2:0.01,C1:0.01)1:0.05,O1:0.1);",
+                 "(H1:0.01,A1:0.01,(B1:0.011,((H2:0.01,C1:0.01)1:0.05,O1:0.1)1:0.05)0.6:0.002);"):
+        assert _pattern(text, 0.95) == {"H": ("two", (("A", "B"), ("C",)))}
+    # copies joined only by an unsupported branch are not called together
+    assert _pattern("((H1:1,H2:1)0.5:1,A1:1,(C1:1,O1:1)1:1);", 0.95) == {"H": ("shared", None)}
+
+
+def test_closest_copy_follows_branch_lengths():
+    from phyloweave.tree import GeneTree
+    t = GeneTree("((H1:1,A1:1):1,(H2:1,C1:2):1,O1:1);", {})
+    assert t.closest(["H1", "H2"], ["A1"]) == ("H1", "A1")
+    assert t.closest(["H1", "H2"], ["C1"]) == ("H2", "C1")
+    assert t.closest(["H1", "H2"], ["A1", "C1"]) == ("H1", "A1")
+    assert t.closest(["H1", "H2"], ["missing"]) is None
+
+
+def test_subgenome_table_is_read_and_checked(tmp_path):
+    import pytest
+    from phyloweave.pipeline import read_subgenomes
+    good = tmp_path / "s.tsv"
+    good.write_text("\ufeffgenome\tsequence\tsubgenome\r\n# note\n\nH\tchr1\tA\nH chr2 C\nK\tc1\tx\n",
+                    encoding="utf-8")
+    assert read_subgenomes(str(good)) == {"H": {"chr1": "A", "chr2": "C"}, "K": {"c1": "x"}}
+    for text, word in (("H\tchr1\n", "three columns"), ("H\tchr1\tA\nH\tchr1\tC\n", "two subgenomes"),
+                       ("# nothing\n", "empty")):
+        bad = tmp_path / "bad.tsv"
+        bad.write_text(text)
+        with pytest.raises(SystemExit) as err:
+            read_subgenomes(str(bad))
+        assert word in str(err.value.code)
+
+
+def test_local_pp_reproduces_astral_and_survives_large_counts():
+    """Reference values are ASTRAL-Pro's own (pp1, pp2, pp3 for the quartet counts f1, f2, f3)."""
+    from phyloweave.tree import _astral_supports, local_pp
+    for f, pp in (((10, 5.875, 8.875), (0.531278, 0.137708, 0.331014)),
+                  ((3, 1, 2), (0.579487, 0.153846, 0.266667))):
+        for k in range(3):
+            rest = [f[j] for j in range(3) if j != k]
+            assert abs(local_pp(f[k], *rest) - pp[k]) < 2e-5
+    assert abs(local_pp(0, 0, 0) - 1 / 3) < 1e-12 and abs(local_pp(5000, 5000, 0) - 0.5) < 1e-9
+    # two frequent alternatives among thousands of gene trees: ASTRAL-Pro writes nan here
+    assert local_pp(4856.17, 4642.33, 96.6667) > 0.999999
+    assert local_pp(4642.33, 4856.17, 96.6667) < 1e-50
+    text = ("((A,B)'[f1=4856.17;f2=4642.33;f3=96.6667;localPP=-nan;pp1=-nan;pp2=-nan;pp3=-nan;"
+            "q1=0.506106;q2=0.48382;q3=0.0100745]':1,(C,D)'[f1=3;f2=1;f3=2;localPP=0.579487;"
+            "pp1=0.579487;pp2=0.153846;pp3=0.266667;q1=0.5;q2=0.17;q3=0.33]':1,E);")
+    _, info = _astral_supports(text)
+    by_size = {tuple(sorted(side)): v for side, v in info.items()}
+    assert by_size[("C", "D")] == (0.579487, 0.5)
+    other = next(v for side, v in by_size.items() if side != ("C", "D"))
+    assert other[0] > 0.999999 and other[1] == 0.506106
+
+
+def test_species_tree_steps_ignore_where_the_tree_is_rooted():
+    """ASTRAL writes its tree rooted on one genome; the nearest relative must not depend on it."""
+    from phyloweave import newick
+    from phyloweave.tree import _leaf_distances, _links
+    want = {"A": 2, "C": 3, "X": 4, "Y": 4}
+    for text in ("((H,(C,(X,Y))),A);", "((H,A),C,(X,Y));", "(A,(H,(C,(X,Y))));"):
+        topo = newick.parse(text)
+        leaf = next(x for x in topo.leaves() if x.name == "H")
+        assert _leaf_distances(leaf, _links(topo), by_length=False) == want
+
+
+def test_split_job_reports_a_sequence_without_name(tmp_path):
+    from phyloweave.pipeline import _split_job
+    fa = tmp_path / "H.fa"
+    fa.write_text(">a1\nACGT\n>\nACGT\n")
+    parts = {"x": ("H_x", str(tmp_path / "H_x.fa"))}
+    out = _split_job(("H", str(fa), {"a1": "x"}, parts, str(tmp_path / "H.key"), ["k"]))
+    assert "no name" in out[3] and not (tmp_path / "H_x.fa").exists()
+
+
+def test_tree_of_an_older_version_is_built_again(tmp_path, monkeypatch):
+    """A finished output directory of version 1.0 must not keep its tree on a rerun."""
+    import json
+    import pytest
+    from phyloweave import pipeline, tree
+    cfg = pipeline.Config(genomes=[("A", "a.fa"), ("B", "b.fa"), ("C", "c.fa")], proteins="p.faa",
+                          outdir=str(tmp_path))
+    (tmp_path / "work").mkdir()
+    stats = tmp_path / "work" / "tree_stats.json"
+    stats.write_text(json.dumps({"key": {"ids": ["A", "B", "C"], "outgroup": []},
+                                 "stats": {"status": "ok"}}))
+
+    def called(*args, **kwargs):
+        raise RuntimeError("tree built")
+    monkeypatch.setattr(tree, "build", called)
+    with pytest.raises(RuntimeError, match="tree built"):
+        pipeline.stage_tree(cfg)
+    stats.write_text(json.dumps({"key": {"ids": ["A", "B", "C"], "outgroup": [],
+                                         "method": tree.CACHE_VERSION}, "stats": {"status": "ok"}}))
+    assert pipeline.stage_tree(cfg) == {"status": "ok"}

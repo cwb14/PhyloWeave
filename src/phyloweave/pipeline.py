@@ -1,6 +1,8 @@
 """The PhyloWeave pipeline: stages, resume logic and output layout."""
 from __future__ import annotations
 
+import gzip
+import hashlib
 import json
 import os
 import re
@@ -9,14 +11,15 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from itertools import combinations
 
-from . import lift, orthogroups
+from . import lift, orthogroups, standardize
 from .loci import Genome, make_genome
 from .synteny import pair_synteny
-from .util import (MemoryGate, available_memory, die, file_digest, log, read_fasta, scan_genome,
-                   wrap, write_atomic)
+from .util import (MemoryGate, available_memory, die, file_digest, log, open_maybe_gz,
+                   path_is_gzip, read_fasta, scan_genome, wrap, write_atomic)
 
 SAFE_ID = re.compile(r"^[A-Za-z0-9_.-]+$")     # genome IDs that every program leaves unchanged
-RUN_DIRS = ("work", "genes", "synteny", "ks", "tree", "identity", "dotplots")   # made by a run
+RUN_DIRS = ("work", "genes", "synteny", "ks", "tree", "identity", "dotplots",
+            "standardized")                     # made by a run
 
 MINIPROT_BYTES_PER_BP = 14   # measured peak: 12.9 bytes per genome bp (4.4-Gb genome, miniprot 0.18)
 MEMORY_SHARE = 0.8           # share of the free memory the protein alignments may plan for
@@ -31,6 +34,11 @@ class Config:
     outgroup: list = field(default_factory=list)
     names: dict = field(default_factory=dict)   # genome id -> display label
     identity: bool = False
+    standardize: bool = False           # write genomes renamed and oriented like the first one
+    subgenomes: str = ""                # table: genome ID, sequence, subgenome
+    split: dict = field(default_factory=dict)   # genome ID -> how its file is divided
+    split_info: dict = field(default_factory=dict)  # input records kept until the split is done
+    chr_labels: bool = True             # chromosome names on the main figure
     force: bool = False
     verbose: bool = False
 
@@ -53,7 +61,7 @@ def pair_name(a: str, b: str) -> str:
 
 def check_inputs(cfg: Config) -> None:
     """Fail fast on bad input, before any compute."""
-    if len(cfg.genomes) < 2:
+    if not cfg.genomes:
         die("give at least two genomes (-g)")
     seen = {}
     for gid, path in cfg.genomes:
@@ -68,9 +76,38 @@ def check_inputs(cfg: Config) -> None:
         seen[gid] = path
     if not os.path.isfile(cfg.proteins) or os.path.getsize(cfg.proteins) == 0:
         die(f"protein file missing or empty: {cfg.proteins}")
+    final = list(cfg.genomes)           # after dividing the genomes named in --subgenomes
+    if cfg.subgenomes:
+        table = read_subgenomes(cfg.subgenomes)
+        for gid in table:
+            if gid not in seen:
+                die(f"--subgenomes names genome '{gid}', which is not one of the genome IDs: "
+                    f"{', '.join(seen)}")
+        final = []
+        for gid, path in cfg.genomes:
+            if gid not in table:
+                final.append((gid, path))
+                continue
+            ext = ".fa.gz" if path_is_gzip(path) else ".fa"
+            parts = {}
+            for label in dict.fromkeys(table[gid].values()):
+                new = f"{gid}_{label}"
+                if not SAFE_ID.match(new):
+                    die(f"subgenome name '{label}' has a character that breaks tree files; use "
+                        f"only letters, digits, '_', '-' and '.'")
+                parts[label] = (new, os.path.join(cfg.outdir, "work", "subgenomes", new + ext))
+                final.append(parts[label])
+            cfg.split[gid] = {"path": path, "of": table[gid], "parts": parts}
+        ids = [g for g, _ in final]
+        twice = sorted({g for g in ids if ids.count(g) > 1})
+        if twice:
+            die(f"dividing the genomes gives the ID {twice[0]} twice; rename a file or a subgenome")
+    if len(final) < 2:
+        die("give at least two genomes (-g), or one genome divided with --subgenomes")
     for og in cfg.outgroup:
-        if og not in seen:
-            die(f"outgroup '{og}' is not one of the genome IDs: {', '.join(seen)}")
+        if og not in [g for g, _ in final]:
+            die(f"outgroup '{og}' is not one of the genome IDs: "
+                f"{', '.join(g for g, _ in final)}")
     if cfg.force:                       # recompute everything: start from an empty run
         for sub in RUN_DIRS:
             shutil.rmtree(os.path.join(cfg.outdir, sub), ignore_errors=True)
@@ -82,6 +119,8 @@ def check_inputs(cfg: Config) -> None:
         with open(info) as fh:
             old = {k: v for k, v in json.load(fh).items() if isinstance(v, dict) and "digest" in v}
     files = {"proteins": cfg.proteins, **{"genome:" + g: p for g, p in cfg.genomes}}
+    if cfg.subgenomes:
+        files["subgenomes"] = cfg.subgenomes
 
     def fingerprint(item):
         key, path = item
@@ -94,15 +133,130 @@ def check_inputs(cfg: Config) -> None:
 
     with ThreadPoolExecutor(max(1, min(cfg.threads, 8))) as ex:
         now = dict(ex.map(fingerprint, files.items()))
+    # a subgenome is recognized by the genome it is taken from and the sequences it holds
+    late = {"subgenomes"}
+    for gid, sp in cfg.split.items():
+        for label, (new, path) in sp["parts"].items():
+            names = sorted(seq for seq, lab in sp["of"].items() if lab == label)
+            text = now["genome:" + gid]["digest"] + "\n" + "\n".join(names)
+            now["genome:" + new] = {"path": os.path.abspath(path), "size": 0, "mtime": 0,
+                                    "digest": hashlib.blake2b(text.encode(),
+                                                              digest_size=16).hexdigest()}
+            late.add("genome:" + new)
     changed = [k for k in now if k in old and old[k]["digest"] != now[k]["digest"]]
     if "proteins" in changed:
         die(f"{cfg.outdir} holds a run made with a different protein file "
             f"({old['proteins']['path']}). Use a new -o directory, or --force to start over.")
+    if "subgenomes" in changed:
+        die(f"{cfg.outdir} holds a run made with a different --subgenomes table. Use a new "
+            f"-o directory, or --force to start over.")
     if changed:
         die(f"{cfg.outdir} holds a run made when genome(s) "
             f"{', '.join(k.split(':', 1)[1] for k in changed)} had other contents. Use a new "
             f"-o directory, or --force to start over.")
-    write_atomic(info, json.dumps({**old, **now}, indent=1) + "\n")
+    # what --subgenomes adds is recorded only once the genomes have been divided, so that a
+    # table with a mistake in it can be corrected and the run repeated
+    cfg.split_info = {k: v for k, v in now.items() if k in late}
+    write_atomic(info, json.dumps({**old, **{k: v for k, v in now.items() if k not in late}},
+                                  indent=1) + "\n")
+    cfg.genomes = final
+
+
+def read_subgenomes(path: str) -> dict:
+    """{genome ID: {sequence: subgenome}} from a three-column table (tab or spaces)."""
+    if not os.path.isfile(path):
+        die(f"--subgenomes file not found: {path}")
+    out: dict = {}
+    with open(path, encoding="utf-8-sig") as fh:
+        for k, line in enumerate(fh, 1):
+            f = line.split()
+            if not f or f[0].startswith("#") or [x.lower() for x in f] == ["genome", "sequence", "subgenome"]:
+                continue
+            if len(f) != 3:
+                die(f"{path}, line {k}: expected three columns (genome ID, sequence name, "
+                    f"subgenome), found {len(f)}")
+            gid, seq, label = f
+            if out.setdefault(gid, {}).setdefault(seq, label) != label:
+                die(f"{path}, line {k}: sequence {seq} of {gid} is given two subgenomes")
+    if not out:
+        die(f"--subgenomes file is empty: {path}")
+    return out
+
+
+def _split_job(args):
+    """Write one FASTA per subgenome. Returns (genome ID, {label: sequences}, left out, problem)."""
+    gid, path, of, parts, key_path, key = args
+    outs = {label: p for label, (_, p) in parts.items()}
+    if all(os.path.exists(p) for p in outs.values()) and os.path.exists(key_path):
+        with open(key_path) as fh:
+            old = json.load(fh)
+        if old.get("key") == key:
+            return gid, old["counts"], old["left_out"], None
+    os.makedirs(os.path.dirname(key_path), exist_ok=True)
+    gz = path_is_gzip(path)
+    handles = {label: (gzip.open(p + ".tmp", "wt", compresslevel=1) if gz else open(p + ".tmp", "w"))
+               for label, p in outs.items()}
+    counts, left_out, seen, target = {label: 0 for label in outs}, 0, set(), None
+    with open_maybe_gz(path) as src:
+        for line in src:
+            if line.startswith(">"):
+                name = (line[1:].split() or [""])[0]
+                if not name:
+                    for h in handles.values():
+                        h.close()
+                    for p in outs.values():
+                        os.remove(p + ".tmp")
+                    return gid, counts, left_out, (f"genome '{gid}' ({path}): a sequence has no "
+                                                   f"name (a '>' line is empty)")
+                seen.add(name)
+                label = of.get(name)
+                target = handles[label] if label is not None else None
+                if label is None:
+                    left_out += 1
+                else:
+                    counts[label] += 1
+            if target is not None:
+                target.write(line if line.endswith("\n") else line + "\n")
+    for h in handles.values():
+        h.close()
+    missing = [s for s in of if s not in seen]
+    if missing:
+        for p in outs.values():
+            os.remove(p + ".tmp")
+        return gid, counts, left_out, (f"--subgenomes lists {len(missing)} sequence(s) that are not "
+                                       f"in genome '{gid}' ({path}), for example {missing[0]}")
+    for p in outs.values():
+        os.replace(p + ".tmp", p)
+    write_atomic(key_path, json.dumps({"key": key, "counts": counts, "left_out": left_out}) + "\n")
+    return gid, counts, left_out, None
+
+
+def stage_subgenomes(cfg: Config) -> None:
+    """Divide the genomes named in --subgenomes into one FASTA per subgenome. From here on
+    each subgenome is a genome of its own, exactly as if it had been given as a separate file."""
+    if not cfg.split:
+        return
+    log(f"Extra     subgenomes: dividing {len(cfg.split)} genome(s) as listed in {cfg.subgenomes}")
+    with open(cfg.path("work", "run_info.json")) as fh:
+        info = json.load(fh)
+    jobs = []
+    for gid, sp in cfg.split.items():
+        key = [info["genome:" + gid]["digest"], sorted(map(list, sp["of"].items()))]
+        jobs.append((gid, sp["path"], sp["of"], sp["parts"],
+                     cfg.path("work", "subgenomes", gid + ".key"), key))
+    with ProcessPoolExecutor(max(1, min(cfg.threads, len(jobs)))) as ex:
+        done = list(ex.map(_split_job, jobs))
+    problems = [p for _, _, _, p in done if p]
+    if problems:
+        die("; ".join(problems))
+    for gid, counts, left_out, _ in done:
+        named = ", ".join(f"{cfg.split[gid]['parts'][label][0]} ({n} sequences)"
+                          for label, n in counts.items())
+        log(f"  {gid}: {named}" + (f"; {left_out:,} other sequences left out" if left_out else ""))
+    info_path = cfg.path("work", "run_info.json")
+    with open(info_path) as fh:
+        info = json.load(fh)
+    write_atomic(info_path, json.dumps({**info, **cfg.split_info}, indent=1) + "\n")
 
 
 def prepare_proteins(cfg: Config) -> str:
@@ -377,9 +531,9 @@ def stage_ks(cfg: Config) -> dict:
 def stage_tree(cfg: Config) -> dict:
     import shutil
     from . import tree
-    log("Step 5/6  tree: gene trees and species tree from single-copy syntenic orthologs")
+    log("Step 5/6  tree: gene trees and species tree from syntenic orthologs")
     stats_path = cfg.path("work", "tree_stats.json")
-    key = {"ids": cfg.ids, "outgroup": cfg.outgroup}
+    key = {"ids": cfg.ids, "outgroup": cfg.outgroup, "method": tree.CACHE_VERSION}
     if os.path.exists(stats_path) and not cfg.force:
         with open(stats_path) as fh:
             old = json.load(fh)
@@ -436,6 +590,36 @@ MAX_GENOMES_ALL_DOTPLOTS = 8   # up to 8 genomes every pair gets a dotplot (28 f
                                # beyond that only genomes next to each other in the tree
 
 
+def stage_chromosomes(cfg: Config) -> list:
+    """chromosomes.tsv: every sequence matched to a chromosome of the first genome. With
+    --standardize, also the genomes rewritten to those names, orientations and order."""
+    rows = standardize.table(cfg.outdir, cfg.ids)
+    standardize.write_table(cfg.path("chromosomes.tsv"), rows)
+    if not cfg.standardize:
+        return rows
+    ref = cfg.ids[0]
+    log(f"Extra     standardize: chromosomes named, oriented and ordered like those of {ref}")
+    jobs = []
+    for gid, fasta in cfg.genomes:
+        mine = [r for r in rows if r["genome"] == gid]
+        out = cfg.path("standardized", gid + (".fa.gz" if path_is_gzip(fasta) else ".fa"))
+        jobs.append((fasta, out, mine, cfg.path("work", "standardize", gid + ".tmp"),
+                     cfg.path("work", "standardize", gid + ".key")))
+        if gid == ref:
+            continue
+        placed = [r for r in mine if r["placed"]]
+        split = len({r["reference_sequence"] for r in placed})
+        weak = sum(1 for r in placed if r["match_share"] < standardize.MAJORITY)
+        log(f"  {gid}: {len(placed)} chromosome{'' if len(placed) == 1 else 's'} matched to "
+            f"{split} of {ref}, "
+            f"{sum(1 for r in placed if r['reversed'] == 'yes')} reversed"
+            + (f"; {weak} with under half of their genes on the matched chromosome "
+               f"(rearranged, see chromosomes.tsv)" if weak else ""))
+    with ProcessPoolExecutor(max(1, min(cfg.threads, len(jobs)))) as ex:
+        list(ex.map(standardize.write_genome, jobs))
+    return rows
+
+
 def _dotplot_job(args) -> None:
     from . import plot
     outdir, ids, names, a, b, stem = args
@@ -446,7 +630,7 @@ def stage_figures(cfg: Config) -> dict:
     from . import plot
     log("Step 6/6  figures")
     run = plot.Run(cfg.outdir, cfg.ids, cfg.names)
-    info = plot.weave(run, cfg.path("phyloweave"))
+    info = plot.weave(run, cfg.path("phyloweave"), chr_labels=cfg.chr_labels)
     order = info["rows"]
     plot.ks_figure(run, cfg.path("ks"), order)
     if len(order) <= MAX_GENOMES_ALL_DOTPLOTS:
@@ -494,6 +678,7 @@ def run_all(cfg: Config) -> None:
     log(f"PhyloWeave: {len(cfg.genomes)} genomes, {cfg.threads} threads, output in {cfg.outdir}")
     for tool, version in tool_versions().items():
         log(f"  {tool}: {version}", False)
+    stage_subgenomes(cfg)
     genes = stage_genes(cfg)
     syn = stage_synteny(cfg)
     ogs = stage_orthogroups(cfg)
@@ -501,6 +686,7 @@ def run_all(cfg: Config) -> None:
     tr = stage_tree(cfg)
     ident = stage_identity(cfg) if cfg.identity else None
     write_summary(cfg, genes, syn, ks, tr, ident)
+    stage_chromosomes(cfg)
     stage_figures(cfg)
     for gid, s in genes.items():
         log(f"  {gid}: {s['genes']:,} genes", cfg.verbose)
@@ -521,6 +707,8 @@ def run_all(cfg: Config) -> None:
             f"sites, rooted by {tr['root']}"
             + (f"; {tr['branches_below_0.95']} branch(es) with support < 0.95"
                if tr.get("branches_below_0.95") else ""))
+        for note in tr.get("notes", []):
+            log("  note: " + note)
     else:
         log(f"Species tree: not built ({tr['reason']})")
     log(f"Done. Start with {os.path.join(cfg.outdir, 'phyloweave.pdf')}")

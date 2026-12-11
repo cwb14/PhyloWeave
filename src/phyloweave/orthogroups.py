@@ -1,8 +1,8 @@
 """Orthogroups: sets of syntenic orthologs across all genomes.
 
 Genes joined by syntenic anchors (in any genome pair) form one orthogroup. An orthogroup
-with at most one gene per genome is "single-copy" and can be used for the species tree;
-one with two genes from the same genome mixes paralogs and is reported but not used.
+with at most one gene per genome is "single-copy". The species tree also uses orthogroups
+with several genes from one genome, up to MAX_COPIES per genome.
 """
 from __future__ import annotations
 

@@ -38,7 +38,8 @@ def main(argv=None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-g", "--genomes", nargs="+", required=True, metavar="FASTA",
                     help="genome assemblies, plain or gzip; the file name (minus .fa/.fasta) "
-                         "is the genome ID. For a polyploid, give each subgenome as its own file")
+                         "is the genome ID. A polyploid can be one file or one file per "
+                         "subgenome")
     ap.add_argument("-p", "--proteins", required=True, metavar="FASTA",
                     help="protein sequences of one annotated related species (or of one of "
                          "these genomes)")
@@ -51,6 +52,14 @@ def main(argv=None) -> int:
                          "midpoint-rooted and says so")
     ap.add_argument("--names", metavar="TSV",
                     help="two columns (genome ID, display name) for figure labels")
+    ap.add_argument("--subgenomes", metavar="TSV",
+                    help="three columns (genome ID, sequence name, subgenome): divide a "
+                         "polyploid given as one file into its subgenomes")
+    ap.add_argument("--standardize", action="store_true",
+                    help="also write a copy of every genome with its chromosomes named, "
+                         "oriented and ordered like those of the first genome (standardized/)")
+    ap.add_argument("--no-chr-labels", action="store_true",
+                    help="leave the chromosome names off the main figure")
     ap.add_argument("--identity", action="store_true",
                     help="also align syntenic regions (minimap2) and plot nucleotide "
                          "identity along chromosomes; slow on large genomes")
@@ -64,7 +73,10 @@ def main(argv=None) -> int:
                  outdir=a.outdir, threads=max(1, a.threads),
                  outgroup=[x for x in a.outgroup.split(",") if x],
                  names=read_names(a.names) if a.names else {},
-                 identity=a.identity, force=a.force, verbose=a.verbose)
+                 identity=a.identity, standardize=a.standardize,
+                 subgenomes=a.subgenomes or "",
+                 chr_labels=not a.no_chr_labels, force=a.force,
+                 verbose=a.verbose)
     check_inputs(cfg)
     run_all(cfg)
     return 0

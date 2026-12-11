@@ -266,3 +266,215 @@ def test_terminal_stop_in_proteins_does_not_mark_genes_broken(finished_run, data
     ref = {r["genome"]: r for r in table(os.path.join(finished_run, "genomes.tsv"))}
     for r in table(out / "genomes.tsv"):
         assert r["intact_genes"] == ref[r["genome"]]["intact_genes"]
+
+
+def test_chromosome_labels_can_be_left_off(finished_run, tmp_path):
+    from phyloweave import plot
+    ids = [r["genome"] for r in table(os.path.join(finished_run, "genomes.tsv"))]
+    run = plot.Run(finished_run, ids, {})
+    assert plot.weave(run, str(tmp_path / "with"))["chromosome_labels"] > 0
+    assert plot.weave(run, str(tmp_path / "without"), chr_labels=False)["chromosome_labels"] == 0
+    assert (tmp_path / "without.pdf").stat().st_size > 0
+
+
+def _fasta(path):
+    from phyloweave.util import read_fasta
+    return list(read_fasta(str(path)))
+
+
+def test_standardize_renames_reverses_and_reorders(dataset, tmp_path):
+    """From genome A: F has chr1 reversed and renamed, chr2 broken in two with one piece reversed
+    (a fission); U has chr1 joined to half of chr2 (a fusion). Standardized against A, F must
+    come back as A, and a second run on the standardized files must find nothing left to do."""
+    import gzip
+    from conftest import revcomp
+    from phyloweave.cli import main
+    a = dataset["sequences"]["A"]
+    g19, g20 = sorted(dataset["truth"]["A"]["chr2"], key=lambda g: g[1])[19:21]
+    cut = (g19[2] + g20[1]) // 2
+
+    def write(path, records, opener=open):
+        with opener(path, "wt") as out:
+            for name, seq in records:
+                out.write(f">{name} test\n" + "\n".join(seq[i:i + 70] for i in range(0, len(seq), 70)) + "\n")
+
+    write(tmp_path / "A.fa", a.items())
+    write(tmp_path / "F.fa", [("p2", revcomp(a["chr2"][cut:])), ("empty", a["empty"]),
+                              ("scafX", revcomp(a["chr1"])), ("p1", a["chr2"][:cut])])
+    write(tmp_path / "U.fa.gz", [("big", a["chr1"] + a["chr2"][:cut]), ("rest", a["chr2"][cut:]),
+                                 ("empty", a["empty"])], gzip.open)
+    out = tmp_path / "run"
+    main(["-g", str(tmp_path / "A.fa"), str(tmp_path / "F.fa"), str(tmp_path / "U.fa.gz"),
+          "-p", dataset["proteins"], "-o", str(out), "-t", "2", "--standardize"])
+    rows = {(r["genome"], r["sequence"]): r for r in table(out / "chromosomes.tsv")}
+    assert rows[("A", "chr1")]["standard_name"] == "chr1" and rows[("A", "chr1")]["reversed"] == "no"
+    f = rows[("F", "scafX")]
+    assert (f["standard_name"], f["reversed"], f["match_share"], f["opposite_share"]) == ("chr1", "yes", "1.0", "1.0")
+    assert (rows[("F", "p1")]["standard_name"], rows[("F", "p1")]["reversed"]) == ("chr2_a", "no")
+    assert (rows[("F", "p2")]["standard_name"], rows[("F", "p2")]["reversed"]) == ("chr2_b", "yes")
+    assert rows[("F", "empty")]["standard_name"] == "empty" and rows[("F", "empty")]["syntenic_genes"] == "0"
+    big = rows[("U", "big")]
+    assert big["standard_name"] == "chr1" and big["reversed"] == "no"
+    assert abs(float(big["match_share"]) - 40 / 60) < 0.01          # the fusion shows in the share
+    assert rows[("U", "rest")]["standard_name"] == "chr2"
+
+    std = out / "standardized"
+    assert _fasta(std / "A.fa") == list(a.items())                  # the reference is unchanged
+    f_std = _fasta(std / "F.fa")
+    assert [n for n, _ in f_std] == ["chr1", "chr2_a", "chr2_b", "empty"]
+    seq = dict(f_std)
+    assert seq["chr1"] == a["chr1"] and seq["chr2_a"] + seq["chr2_b"] == a["chr2"]
+    assert seq["empty"] == a["empty"]
+    assert [n for n, _ in _fasta(std / "U.fa.gz")] == ["chr1", "chr2", "empty"]
+    with gzip.open(std / "U.fa.gz", "rt") as fh:
+        assert fh.readline().startswith(">chr1 original=big reversed=no")
+
+    again = tmp_path / "again"
+    main(["-g", str(std / "A.fa"), str(std / "F.fa"), str(std / "U.fa.gz"),
+          "-p", dataset["proteins"], "-o", str(again), "-t", "2"])
+    for r in table(again / "chromosomes.tsv"):
+        assert r["reversed"] == "no" and r["standard_name"] == r["sequence"], r
+
+
+def _polyploid_files(dataset, tmp_path):
+    """H: an allopolyploid in one file (the chromosomes of A and of C). P: a genome doubled
+    within its own lineage (the chromosomes of D and a copy 0.2% diverged from them)."""
+    import random
+    seqs = dataset["sequences"]
+    rng = random.Random(11)
+
+    def drift(seq):
+        return "".join(rng.choice("ACGT") if rng.random() < 0.002 else b for b in seq)
+
+    def write(path, records):
+        with open(path, "w") as out:
+            for name, seq in records:
+                out.write(f">{name}\n" + "\n".join(seq[i:i + 70] for i in range(0, len(seq), 70)) + "\n")
+
+    h = [("a1", seqs["A"]["chr1"]), ("a2", seqs["A"]["chr2"]), ("c1", seqs["C"]["chr1"]),
+         ("c2", seqs["C"]["chr2"]), ("junk", seqs["A"]["empty"])]
+    write(tmp_path / "H.fa", h)
+    write(tmp_path / "P.fa", [("d1", seqs["D"]["chr1"]), ("d2", seqs["D"]["chr2"]),
+                              ("e1", drift(seqs["D"]["chr1"])), ("e2", drift(seqs["D"]["chr2"]))])
+    return h
+
+
+def test_unsplit_polyploids_keep_their_genes_and_are_described(dataset, tmp_path):
+    """Both polyploids stay in the tree as one tip, built from gene trees with two copies.
+    P's copies sit together: it is placed with C, its closest relative here, and nothing is
+    said. H's copies sit apart, next to A and next to C: the run must say so."""
+    import json
+    from phyloweave import newick
+    from phyloweave.cli import main
+    _polyploid_files(dataset, tmp_path)
+    g = dataset["genomes"]
+    out = tmp_path / "run"
+    main(["-g", g["A"], g["B"], g["C"], g["O"], str(tmp_path / "H.fa"), str(tmp_path / "P.fa"),
+          "-p", dataset["proteins"], "-o", str(out), "-t", "4", "--outgroup", "O"])
+    stats = json.load(open(out / "work" / "tree_stats.json"))["stats"]
+    assert stats["status"] == "ok" and stats["orthogroups_used"] >= 70
+    assert stats["orthogroups_with_copies"] >= 70
+    dup = {r["genome"]: r for r in table(out / "tree" / "duplicated_genes.tsv")}
+    h, p = dup["H"], dup["P"]
+    assert int(h["apart_two_ancestries"]) > 0.9 * int(h["gene_trees"]) and h["next_to"] == "A + C"
+    assert int(p["together"]) > 0.9 * int(p["with_copies"]) > 30
+    assert int(dup["A"]["with_copies"]) == 0
+    text = (out / "phyloweave.log").read_text()
+    assert "note: H looks like an allopolyploid or hybrid given as one file" in text
+    assert "most often A and C" in text
+    assert "note: P:" not in text
+    tree = newick.parse((out / "tree" / "species_tree.nwk").read_text())
+    clades = [set(n.leaf_names()) - {"H"} for n in tree.walk() if not n.is_leaf]
+    assert {"A", "B"} in clades and {"C", "P"} in clades
+    # H stands for one ancestry, so its tip is as close to that relative as the copies are
+    leaf = {n.name: n for n in tree.leaves()}
+    near = "A" if leaf["H"].parent is leaf["A"].parent else "C"
+    assert leaf["H"].parent is leaf[near].parent and f"closest to {near}" in text
+    assert leaf["H"].length + leaf[near].length < 0.01
+    rows = {r["genome"]: r for r in table(out / "genomes.tsv")}
+    assert int(rows["P"]["genes_in_tree"]) >= 70 and int(rows["H"]["genes_in_tree"]) >= 70
+
+
+def test_subgenomes_table_equals_separate_files(dataset, tmp_path):
+    """H divided by --subgenomes must give exactly what two separate files give: each
+    subgenome next to its parent, the unlisted sequence left out."""
+    import pytest
+    from phyloweave.cli import main
+    h = _polyploid_files(dataset, tmp_path)
+    g = dataset["genomes"]
+    (tmp_path / "sub.tsv").write_text("genome\tsequence\tsubgenome\n# the allopolyploid\n"
+                                      "H\ta1\tx\nH\ta2\tx\nH\tc1\ty\nH\tc2\ty\n")
+    common = ["-p", dataset["proteins"], "-t", "4", "--outgroup", "O"]
+    out = tmp_path / "table"
+    # a table with a mistake stops the run, and the corrected table then works in the same place
+    (tmp_path / "typo.tsv").write_text("H\ta1\tx\nH\ta2\tx\nH\tc1\ty\nH\tc_2\ty\n")
+    with pytest.raises(SystemExit) as err:
+        main(["-g", g["A"], g["B"], g["C"], g["O"], str(tmp_path / "H.fa"), *common, "-o", str(out),
+              "--subgenomes", str(tmp_path / "typo.tsv")])
+    assert "c_2" in str(err.value.code)
+    main(["-g", g["A"], g["B"], g["C"], g["O"], str(tmp_path / "H.fa"), *common, "-o", str(out),
+          "--subgenomes", str(tmp_path / "sub.tsv")])
+    for name, keep in (("H_x", ("a1", "a2")), ("H_y", ("c1", "c2"))):
+        with open(tmp_path / f"{name}.fa", "w") as fh:
+            for seq_name, seq in h:
+                if seq_name in keep:
+                    fh.write(f">{seq_name}\n" + "\n".join(seq[i:i + 70] for i in range(0, len(seq), 70)) + "\n")
+    files = tmp_path / "files"
+    main(["-g", g["A"], g["B"], g["C"], g["O"], str(tmp_path / "H_x.fa"), str(tmp_path / "H_y.fa"),
+          *common, "-o", str(files)])
+    for name in ("orthogroups.tsv", "pairs.tsv", "genomes.tsv", "chromosomes.tsv",
+                 "tree/species_tree.nwk", "tree/branch_support.tsv"):
+        assert (out / name).read_text() == (files / name).read_text(), name
+    clades = [set(r["clade"].split(",")) for r in table(out / "tree" / "branch_support.tsv")]
+    assert {"A", "H_x"} in clades and {"C", "H_y"} in clades
+    assert "1 other sequences left out" in (out / "phyloweave.log").read_text()
+    assert "note:" not in (out / "phyloweave.log").read_text()
+
+    # a subgenome is not mixed up with another genome of the same name: H_x was the A
+    # chromosomes; the same name given the C chromosomes is refused in this output directory
+    (tmp_path / "swap").mkdir()
+    (tmp_path / "swap" / "H_x.fa").write_text((tmp_path / "H_y.fa").read_text())
+    with pytest.raises(SystemExit) as err:
+        main(["-g", g["A"], g["B"], g["C"], g["O"], str(tmp_path / "swap" / "H_x.fa"), *common,
+              "-o", str(out)])
+    assert "H_x had other contents" in str(err.value.code)
+    (tmp_path / "swap.tsv").write_text("H\tc1\tx\nH\tc2\tx\nH\ta1\ty\nH\ta2\ty\n")
+    with pytest.raises(SystemExit) as err:
+        main(["-g", g["A"], g["B"], g["C"], g["O"], str(tmp_path / "H.fa"), *common, "-o", str(files),
+              "--subgenomes", str(tmp_path / "swap.tsv")])
+    assert "had other contents" in str(err.value.code)
+
+    (tmp_path / "bad.tsv").write_text("H\ta1\tx\nH\tnot_there\ty\n")
+    with pytest.raises(SystemExit) as err:
+        main(["-g", g["A"], str(tmp_path / "H.fa"), *common[:4], "-o", str(tmp_path / "bad"),
+              "--subgenomes", str(tmp_path / "bad.tsv")])
+    assert "not_there" in str(err.value.code)
+    (tmp_path / "bad2.tsv").write_text("Z\ta1\tx\n")
+    with pytest.raises(SystemExit) as err:
+        main(["-g", g["A"], str(tmp_path / "H.fa"), *common[:4], "-o", str(tmp_path / "bad2"),
+              "--subgenomes", str(tmp_path / "bad2.tsv")])
+    assert "'Z'" in str(err.value.code)
+
+
+def test_polyploid_with_one_parent_missing_is_not_called_a_relative_of_the_outgroup(dataset, tmp_path):
+    """H holds the chromosomes of A and of C, and C is not in the run. In a gene tree without a
+    root the C copies sit next to the outgroup O. With --outgroup O the run must say that
+    they have no close relative, and the tip must stand for those copies, outside A and B."""
+    from phyloweave import newick
+    from phyloweave.cli import main
+    _polyploid_files(dataset, tmp_path)
+    g = dataset["genomes"]
+    out = tmp_path / "run"
+    main(["-g", g["A"], g["B"], g["O"], str(tmp_path / "H.fa"), "-p", dataset["proteins"],
+          "-o", str(out), "-t", "4", "--outgroup", "O"])
+    h = {r["genome"]: r for r in table(out / "tree" / "duplicated_genes.tsv")}["H"]
+    assert int(h["apart_two_ancestries"]) > 0.5 * int(h["gene_trees"])
+    assert h["next_to"] == "A + no close relative"
+    text = (out / "phyloweave.log").read_text()
+    assert "most often A and no close relative" in text
+    assert "stands for the copies that have no close relative in this run" in text
+    tree = newick.parse((out / "tree" / "species_tree.nwk").read_text())
+    leaf = {n.name: n for n in tree.leaves()}
+    assert leaf["A"].parent is leaf["B"].parent and leaf["H"].parent is leaf["A"].parent.parent
+    # H's own branch is that of the C lineage: far longer than that of A, whose copy it is not
+    assert leaf["H"].length > 2 * leaf["A"].length

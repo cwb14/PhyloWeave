@@ -21,10 +21,10 @@ from matplotlib.patches import PathPatch  # noqa: E402
 from matplotlib.path import Path  # noqa: E402
 
 from . import newick  # noqa: E402
+from .util import MIN_SEQ_SHARE  # noqa: E402
 
 MM = 1 / 25.4
 WIDTH_MM = 180          # full page width of most journals
-MIN_SEQ_SHARE = 0.01    # sequences carrying < 1% of a genome's syntenic genes are not drawn
 MAX_SEQS = 40           # at most 40 sequences per genome are drawn (the largest shares)
 MIN_RUN = 4             # shortest run of anchors drawn as its own ribbon (= smallest block)
 OKABE_ITO = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#F0E442"]
@@ -205,7 +205,7 @@ def _nice(v: float) -> float:
     return 10 ** k
 
 
-def weave(run: Run, stem: str) -> dict:
+def weave(run: Run, stem: str, chr_labels: bool = True) -> dict:
     """Tree, chromosomes and synteny ribbons in one figure."""
     _style()
     tree = run.tree()
@@ -340,6 +340,7 @@ def weave(run: Run, stem: str) -> dict:
     # round-ended bars unless some chromosome is too short to hold the round ends
     spans = [x1 - x0 for g in order for x0, x1, _ in place[g].values()]
     pill = bool(spans) and min(spans) > 3 * cap
+    n_labels = 0
     for i, g in enumerate(order):
         labels = short_names(list(place[g]))
         pts = bar_mm / 25.4 * 72
@@ -353,6 +354,8 @@ def weave(run: Run, stem: str) -> dict:
             ax.plot(ends, [i, i], color=DARK, lw=pts, solid_capstyle=style, zorder=3)
             ax.plot([ends[0] + edge, ends[1] - edge], [i, i], color=face, lw=pts - 0.8,
                     solid_capstyle=style, zorder=3.1)
+            if not chr_labels:
+                continue
             text = labels[s] + ("*" if fl else "")
             width = len(text) * 0.95 / ax_w_mm           # 5 pt text, about 0.95 mm per character
             mid = (x0 + x1) / 2
@@ -361,11 +364,13 @@ def weave(run: Run, stem: str) -> dict:
                 dark_face = 0.299 * r_ + 0.587 * g_ + 0.114 * b_ < 0.55
                 ax.text(mid, i, text, ha="center", va="center", fontsize=5,
                         color="white" if dark_face else DARK, zorder=4)
+                n_labels += 1
             elif mid - width / 2 > last_right + 0.6 / ax_w_mm:   # else above it, if there is room
                 ax.text(mid, i - bar_h / 2 - 0.3 / row_mm, text, ha="center", va="bottom",
                         fontsize=5, color=DARK, zorder=4,
                         path_effects=[pe.withStroke(linewidth=1.2, foreground="white")])
                 last_right = mid + width / 2
+                n_labels += 1
 
     # scale bar for chromosomes
     bar_bp = _nice(0.12 * widest)
@@ -384,7 +389,7 @@ def weave(run: Run, stem: str) -> dict:
     x_label = tree_w + 2.5
     for i, g in enumerate(order):
         lab.text(x_label, i, run.label(g), ha="left", va="center", fontsize=7)
-    info = {"genomes": n, "reference": ref, "rows": order}
+    info = {"genomes": n, "reference": ref, "rows": order, "chromosome_labels": n_labels}
     if tree is not None:
         tx, ty = _tree_layout(tree, order)
         depth = max(tx.values()) or 1.0

@@ -18,7 +18,7 @@ Kept pairs are chained into blocks the way MCScan does: pairs within 20 genes of
 
 ## 3. Orthogroups
 
-Genes joined by syntenic pairs, in any pair of genomes, form an orthogroup. An orthogroup with at most one gene per genome is single-copy. Orthogroups with two genes from one genome (tandem duplicates, retained whole-genome duplicates) are reported but not used for the tree.
+Genes joined by syntenic pairs, in any pair of genomes, form an orthogroup. An orthogroup with at most one gene per genome is single-copy. Orthogroups with several genes from one genome (tandem duplicates, retained whole-genome duplicates, the two subgenomes of a polyploid given as one file) are used for the tree too, as long as no genome has more than four genes in them.
 
 ## 4. Ks
 
@@ -26,24 +26,57 @@ For every syntenic pair the two proteins are aligned (global, BLOSUM62, gap open
 
 ## 5. Species tree
 
-Single-copy orthogroups present in at least half of the genomes (never fewer than four) are used. For each one: protein alignment with MAFFT, codon alignment trimmed with trimAl (`-gappyout`), gene tree with IQ-TREE (`GTR+G`, aBayes branch support).
+Orthogroups present in at least half of the genomes (never fewer than four), with at most four genes in any genome, are used. For each one: protein alignment with MAFFT, codon alignment trimmed with trimAl (`-gappyout`), gene tree with IQ-TREE (`GTR+G`, aBayes branch support). The tips of a gene tree are genes, so a genome can appear in it more than once.
 
-With four or more genomes the species tree is estimated from the gene trees with weighted ASTRAL (hybrid weighting), which is consistent when gene trees disagree because of incomplete lineage sorting. Branch lengths are then fitted by maximum likelihood (`GTR+G`, topology fixed) on the fourfold-degenerate sites of all genes, so they are in substitutions per neutral site. With three genomes there is only one possible unrooted tree and only the branch lengths are estimated. With two genomes no tree is made.
+With four or more genomes the species tree is estimated from the gene trees with ASTRAL-Pro, which is consistent when gene trees disagree because of incomplete lineage sorting and when they hold duplicated genes: it scores only the parts of a gene tree that reflect speciation. Branch lengths are then fitted by maximum likelihood (`GTR+G`, topology fixed) on fourfold-degenerate sites, so they are in substitutions per neutral site. With three genomes there is only one possible unrooted tree and only the branch lengths are estimated. With two genomes no tree is made.
 
 Each internal branch gets two numbers in `tree/branch_support.tsv`:
 
-- **support**: ASTRAL's local posterior probability, the confidence that the branch is real.
+- **support**: ASTRAL's local posterior probability, the confidence that the branch is real. For some branches with two frequent alternatives among thousands of gene trees, ASTRAL-Pro returns no number. PhyloWeave then computes the same quantity from the quartet counts ASTRAL-Pro reports (Sayyari and Mirarab 2016, [doi:10.1093/molbev/msw079](https://doi.org/10.1093/molbev/msw079)).
 - **quartet_support**: the share of gene-tree quartets that agree with the branch. One third means the gene trees carry no signal for it; values well below 1 with high support mean real conflict among genes (incomplete lineage sorting or gene flow), not a weak branch.
 
 The tree is rooted on `--outgroup`. Without it the tree is midpoint-rooted, which is only a display choice, and the log says so.
 
 Branch lengths are not years. See [Dating the tree](#dating-the-tree).
 
+### Duplicated genes (`tree/duplicated_genes.tsv`)
+
+For every gene tree that holds several genes of one genome, PhyloWeave records how those copies sit. The gene tree is read without a root, and only its branches with support of at least 0.95 are read.
+
+| Column | Meaning |
+|---|---|
+| `gene_trees`, `with_copies` | Gene trees that hold the genome, and those that hold several of its genes. A gene tree needs four genes, so with three genomes only orthogroups with a duplicated gene have one |
+| `together` | The copies form one group. They arose within the genome's own lineage: tandem duplicates, an autopolyploid, or a polyploid whose parents have no closer relative in the run |
+| `apart_two_ancestries` | The copies sit apart and next to different genomes: they came from different ancestors |
+| `apart_shared` | The copies sit apart and next to the same genomes: a duplication those genomes share, such as an older whole-genome duplication, or copies whose place the gene tree does not resolve |
+| `apart_other` | Apart, in a way that is neither |
+| `next_to`, `next_to_trees` | For `apart_two_ancestries`, the genomes most often closest to the copies, and in how many trees |
+
+A genome with `apart_two_ancestries` in more than half of its gene trees is named in the log as an allopolyploid or hybrid given as one file, with the two relatives its copies most often sit next to. Where another such genome is the closest one, the closest genome with a single ancestry is named instead. Copies whose lineage has no relative in the run sit next to the outgroup in a tree without a root; with `--outgroup` they are reported as `no close relative`. ASTRAL-Pro still places the genome, but one tip cannot show two ancestries.
+
+One gene per genome goes into the branch-length alignment. An orthogroup is used when no genome has copies that sit apart, so that paralogs are never compared. Copies that sit together count as one gene, the copy with the most aligned bases. A genome with two ancestries is the exception. It does not rule an orthogroup out, and it is represented only where its copies sit apart, by the copy that goes with its nearest relative in the species tree: the copy next to that relative in the gene tree, or the closest one by branch length where the gene tree does not show it. Its tip therefore stands for one ancestry, the one the log names.
+
+### Subgenomes (`--subgenomes`)
+
+The table (genome ID, sequence name, subgenome; tabs or spaces; `#` lines ignored) is applied before anything else: each listed genome is written as one FASTA per subgenome under `work/subgenomes/`, named `<genome>_<subgenome>`, and every later step treats these as separate genomes. The result is the same as giving the subgenomes as separate files. Sequences of a listed genome that are not in the table are left out, and the log counts them. A sequence name that is not in the genome stops the run.
+
 ## 6. Nucleotide identity (`--identity`)
 
 The syntenic regions of two genomes are aligned with minimap2 (`-x asm20`). An alignment counts only if it lies between the same syntenic genes in both genomes, so a transposon that aligns to a copy elsewhere is ignored. Identity is matches / (matches + mismatches + gaps), each gap counted once whatever its length, summed in windows along the first genome of the pair. The window is the genome size divided by 500, rounded down to 1, 2 or 5 × 10^k (minimum 10 kb).
 
 Identity is measured on the bases that align. As genomes diverge, less of the non-coding sequence aligns and what remains is the conserved part, so identity is an upper bound on genome-wide similarity. `pairs.tsv` therefore reports the aligned share next to it. A stricter minimap2 preset would align less and report a higher identity (measured on a 9.7-Mb block of *Arabidopsis thaliana* chromosome 4 against *A. lyrata*: asm5 96.3% over 0.6 Mb, asm10 93.8% over 3.4 Mb, asm20 91.4% over 6.1 Mb), which is why the most permissive preset is used.
+
+## 7. Chromosomes matched to the reference (`chromosomes.tsv`, `--standardize`)
+
+The first genome you list is the reference. Every sequence of every other genome is matched to the reference chromosome that holds most of its syntenic gene partners. `chromosomes.tsv` reports, per sequence:
+
+- `reference_sequence` and `match_share`: the matched reference chromosome and the share of the sequence's syntenic genes that lie on it. A fused or translocated chromosome has a share well below 1.
+- `opposite_share`: the share of its syntenic bases, within blocks shared with that reference chromosome, that run in the opposite direction. Near 1 is a chromosome assembled the other way round; a value in between is a large inversion inside it. Inversions that stay inside a block (up to about 40 genes, see section 2) are not counted.
+- `standard_name` and `reversed`: what `--standardize` does with it.
+
+`--standardize` writes `standardized/<genome>.fa` (gzipped if the input was). A sequence is treated as a chromosome when it carries at least 1% of its genome's syntenic genes, the same rule that decides what is drawn. Each chromosome gets the name of its reference chromosome, is reverse-complemented when more than half of its syntenic bases run the other way, and is written in reference order. Two chromosomes that match the same reference chromosome (a fission, or the two copies in an unsplit polyploid) get `_a`, `_b` in their order along it. Every other sequence follows unchanged, under its own name, or as `<name>_unmatched` if a chromosome has just been given that name. Headers keep the old name (`>chr1 original=scaffold_12 reversed=yes`), soft-masking is kept, and your input files are never modified.
+
+Standardizing is meant for genomes whose chromosomes correspond one-to-one to the reference, such as accessions of a species or close relatives. Between rearranged genomes every chromosome still gets its best match, and `match_share` says how good it is. A reversed chromosome has new coordinates (position p becomes length − 1 − p, counting from 0), so an existing annotation no longer fits it.
 
 ## Dating the tree
 
@@ -68,7 +101,7 @@ Two things to keep in mind. The intervals reflect the noise in the branch length
 
 ## Reruns
 
-Each step writes its results once and reuses them when the same command is run again, so an interrupted run resumes and a genome can be added without redoing the others. Input files are recognized by their content: if a genome or the protein file has changed since the output directory was made, PhyloWeave stops and asks for a new directory or `--force`, which starts over.
+Each step writes its results once and reuses them when the same command is run again, so an interrupted run resumes and a genome can be added without redoing the others. Input files are recognized by their content: if a genome, the protein file or the `--subgenomes` table has changed since the output directory was made, PhyloWeave stops and asks for a new directory or `--force`, which starts over. A subgenome counts as changed when it holds other sequences than before. An output directory made with version 1.0 gets its tree built again; everything else in it is reused.
 
 ## Fixed settings
 
@@ -85,19 +118,24 @@ Each step writes its results once and reuses them when the same command is run a
 | Chaining distance, block size | 20 genes, 4 pairs | MCScan defaults. |
 | Aligned codons for Ks and trees | ≥ 50 | Shorter alignments give unstable estimates. |
 | Orthogroup occupancy | ≥ 50% of genomes, ≥ 4 | Majority rule; four is the smallest informative gene tree. |
+| Genes per genome in a tree orthogroup | ≤ 4 | The copy limit above. |
+| Genome reported as having two ancestries | > 50% of its gene trees | Majority rule. |
+| Gene-tree branches read for duplicated genes | support ≥ 0.95 | The conventional level. Closely related genomes are joined in a random order in many gene trees. |
 | Gene-tree model | GTR+G | One general model. Model selection per gene costs far more than it changes in a summary tree. |
 | minimap2 preset (`--identity`) | `asm20` | The most permissive assembly preset (see section 6). |
 | Genomes aligned at once | as many as fit in 80% of free memory, at 14 bytes per genome base each | miniprot keeps an index of the whole genome in memory (measured: 12.9 bytes per base on a 4.4-Gb genome). |
 | Figures: sequences drawn | ≥ 1% of a genome's syntenic genes, at most 40 | Keeps unplaced scaffolds out of the picture. All sequences stay in the tables. |
+| `--standardize`: sequences renamed | ≥ 1% of a genome's syntenic genes | The same rule: a chromosome, not a stray scaffold. |
+| `--standardize`: reversed | > 50% of syntenic bases run the other way | Majority rule. |
 
 ## Known limits
 
 - **The protein set decides what can be found.** A gene with no homolog among the proteins is invisible. Proteins from the same family or order work well; a distant reference still gives the tree and the blocks but fewer genes.
-- **Polyploids.** Give each subgenome as its own FASTA. A polyploid given as one file is handled (up to four copies per gene), but its two subgenomes then share one row in the figure and its duplicated genes drop out of the tree.
+- **Polyploids given as one file.** The genome is one row in the figure and one tip in the tree. For an allopolyploid that tip shows one of its two ancestries, and its branch length rests on the genes kept in two copies. Such a tip also pulls its parent lineages toward each other: with the three Brassica allotetraploids given as one file each, radish moved from beside the B genomes to outside all Brassica genomes, on a branch of nearly zero length. When the tree matters, split the polyploid. An allopolyploid that has lost most of its duplicates is not recognized as one and is treated like a diploid. Genes with more than four copies in a genome are left out, so an octoploid is the limit.
 - **Genes are not an annotation.** The gene models are protein alignments: no UTRs, no alternative isoforms, no genes absent from the protein set.
 - **Fragmented assemblies.** Blocks cannot span contig breaks, and a contig with fewer than four syntenic genes carries no block.
 - **Deep divergence.** Ks above about 2 is saturated, and fourfold sites saturate in the same range, so long branches are underestimated.
-- **Scale tested.** Up to 11 genomes in one run, and genomes up to 4.4 Gb, on Linux. Every pair of genomes is compared, so the work grows with the square of the number of genomes.
+- **Scale tested.** Up to 11 genomes in one run, and genomes up to 8.6 Gb, on Linux. Every pair of genomes is compared, so the work grows with the square of the number of genomes.
 
 ## Not included
 
@@ -105,8 +143,9 @@ Things PhyloWeave leaves to you or to other tools:
 
 - **Dates.** No time axis is drawn. [Dating the tree](#dating-the-tree) shows how to get one.
 - **Getting the genomes.** PhyloWeave starts from FASTA files on disk. It does not download assemblies or choose among several assemblies of a species.
-- **Rewriting assemblies.** Chromosomes are never renamed, reordered or reverse-complemented in your files. The figure orders and flips them for display only (`*` marks a flipped one). `synteny/*.blocks.tsv` shows which chromosome matches which, and in which orientation.
+- **Converting annotations.** `--standardize` rewrites the genome sequences only. A GFF or BED that belongs to a reversed chromosome is not converted.
 - **Hand-set figure layout.** Which sequences are drawn, and their order and direction, are chosen automatically, and the rows follow the tree. To leave a sequence out, remove it from the FASTA. The PDFs are vector files with editable text for final touches.
 - **BUSCO.** Genes come only from the proteins given with `-p`. No BUSCO gene set is used and no completeness score is reported.
-- **Other kinds of tree.** One method is used. For a concatenation tree, the alignments are in `tree/alignments/` and the neutral sites in `tree/fourfold_sites.fa`.
+- **Assigning chromosomes to subgenomes.** `--subgenomes` takes the assignment from you; PhyloWeave does not infer it.
+- **Other kinds of tree.** One method is used. For a concatenation tree, the neutral sites are in `tree/fourfold_sites.fa` (one row per genome) and the codon alignments in `tree/alignments/` (one row per gene, so a genome can have several).
 - **Options for the fixed settings.** The values in the table above cannot be changed from the command line.

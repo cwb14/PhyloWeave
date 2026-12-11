@@ -4,6 +4,7 @@ channels:
   - bioconda
 dependencies:
   - python>=3.10
+  - python-gil        # the standard Python build; some setups otherwise pick the experimental free-threaded one
   - numpy
   - matplotlib-base
   - biopython
