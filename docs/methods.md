@@ -172,6 +172,35 @@ Each step writes its results once and reuses them when the same command is run a
 | `--standardize`: sequences renamed | ≥ 1% of a genome's syntenic genes | The same rule: a chromosome, not a stray scaffold. |
 | `--standardize`: reversed | > 50% of syntenic bases run the other way | Majority rule. |
 
+## Checks and run times
+
+| Check | Result |
+|---|---|
+| Genes: *A. thaliana* proteins placed on the *A. thaliana* genome, against the TAIR10 annotation | 99.1% of 27,444 genes at the annotated place and strand; 95.6% with the exact coding span |
+| Synteny: against MCScan (JCVI) on 26 genome pairs from plants, a fungus, fish and oyster | Same gene pairs (98.7% of PhyloWeave's pairs are also MCScan's) in fewer, longer blocks: 53 vs 77 blocks per pair, spanning 97.0% vs 94.5% of the genome (medians) |
+| Tree: 9 Brassica genomes and subgenomes, radish, Arabidopsis | A, B and C genomes each form one group, and every subgenome sits with its diploid parent. All branches have support 1.0 |
+| Tree: 8 grasses (two each of *Oryza*, *Brachypodium* and *Poa*, plus *Digitaria* and *Saccharum*) | The accepted grass tree. All branches have support 1.0 |
+| Polyploids given as one file: *Brassica napus*, *B. juncea*, *B. carinata*, *Poa annua* and *Aegilops geniculata* (8.6 Gb), each with its diploid parents | All five reported as allopolyploids, with the right two parents named. Their gene copies sit next to different genomes in 56 to 96% of gene trees, against at most 4% in every other genome. *B. napus* is in 19,309 gene trees, 17,199 of them with two or more of its genes |
+| Duplicated genes: against MCScan (JCVI) on *A. thaliana* and *B. rapa*, each against itself | 88 and 94% of MCScan's pairs lie in PhyloWeave's blocks; 92 and 89% the other way round |
+| Duplicated genes: the same two genomes with their gene order shuffled (5 times) | 1 to 2 blocks on average, against 107 and 551 in the real order |
+| Duplicated genes: 8 grasses | Every genome peaks at Ks 0.84 to 0.97, above every split between them (0.60 at most), as expected of the [genome duplication older than the cereals](https://doi.org/10.1073/pnas.0307901101) |
+| Duplicated genes: 9 Brassica genomes and subgenomes, and radish | All peak at Ks 0.31 to 0.33: one shared event, older than the splits among them (0.16 at most) and younger than their split from Arabidopsis (0.39) |
+| `--subgenomes`: *B. napus* divided by a table, against its A and C subgenomes given as two files | Identical genes, gene pairs, orthogroups, Ks and tree |
+| Ks: against ParaAT + KaKs_Calculator on 6 Arabidopsis pairs | Medians agree within 0.001 |
+
+| Run | Threads | Time |
+|---|---|---|
+| Bundled example (4 × 1 Mb), with `--identity` | 8 | 1 min |
+| 4 Arabidopsis genomes (120 to 225 Mb), with `--identity` | 32 | 26 min |
+| Maize alone (2.2 Gb) | 64 | 7 min |
+| 8 grass genomes (0.26 to 1.1 Gb) | 96 | 13 min |
+| 11 Brassica genomes (120 to 526 Mb) | 96 | 28 min |
+| 4 Aegilops genomes (4.0 to 4.4 Gb each) | 56 | 28 min |
+
+Times are from a shared server under heavy load; a free machine is faster.
+
+Memory is set by the protein alignment: about 13 GB per Gb of genome, for each genome aligned at the same time. PhyloWeave aligns only as many genomes side by side as fit in the free memory. `--identity` needs about 0.7 GB per thread.
+
 ## Known limits
 
 - **The protein set decides what can be found.** A gene with no homolog among the proteins is invisible. Proteins from the same family or order work well; a distant reference still gives the tree and the blocks but fewer genes.
