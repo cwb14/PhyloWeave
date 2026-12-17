@@ -673,6 +673,7 @@ KS_RIGHT_MM = 20        # room for them
 
 def _ks_page(rows: list):
     """A page with nothing but rows."""
+    rows = sorted(rows, key=lambda r: _ks_age(r[1]))
     row_mm = min(11.0, 220.0 / len(rows))
     label_mm = max(len(label) for label, _, _ in rows) * 1.2 + 8
     w = min(WIDTH_MM, 98 + label_mm)
@@ -680,36 +681,48 @@ def _ks_page(rows: list):
     fig = plt.figure(figsize=(w * MM, h * MM))
     left = label_mm + 2
     ax = fig.add_axes([left / w, 10 / h, (w - left - KS_RIGHT_MM) / w, (h - 18) / h])
-    _ks_rows(ax, rows, row_mm)
+    _ks_rows(ax, rows, row_mm, _ks_limit([v for _, v, _ in rows]))
     if len({color for _, _, color in rows}) > 1:
         _ks_key(ax)
     return fig
 
 
-def _ks_rows(ax, rows: list, row_mm: float) -> None:
-    """One histogram per row, (label, values, color), youngest at the top, its peak marked."""
-    def center(v):
-        top, mid = peak(v), float(np.median(v))
-        return (mid if top is None else top, mid)
+def _ks_age(v):
+    """Sort key, youngest first: the peak of the distribution, then its median."""
+    top, mid = peak(v), float(np.median(v))
+    return (mid if top is None else top, mid)
 
-    rows.sort(key=lambda r: center(r[1]))
-    xmax = max(float(np.percentile(v, 97.5)) for _, v, _ in rows)
-    xmax = min(SATURATED, max(xmax, 1e-3))
+
+def _ks_limit(values: list) -> float:
+    """End of the Ks axis for these distributions."""
+    return min(SATURATED, max([float(np.percentile(v, 97.5)) for v in values if len(v)] + [1e-3]))
+
+
+def _number(ax, x: float, y: float, number: int, **kwargs) -> None:
+    """The number of a split in its circle."""
+    ax.annotate(str(number), (x, y), ha="center", va="center", fontsize=5.5, color="white",
+                bbox=dict(boxstyle="circle,pad=0.22", facecolor=BETWEEN, edgecolor="none"),
+                zorder=5, annotation_clip=False, **kwargs)
+
+
+def _ks_rows(ax, rows: list, row_mm: float, xmax: float) -> None:
+    """One histogram per row, (label, values, color), from the top, its peak marked."""
     bins = np.linspace(0, xmax, 81)
     size = min(6.5, row_mm * 2.4)
     for r, (label, v, color) in enumerate(rows):
-        h, _ = np.histogram(v, bins=bins)
-        h = h / h.max() * 0.85 if h.max() else h
         base = len(rows) - 1 - r
-        ax.fill_between(bins, base, base + np.r_[h, h[-1]], step="post", color=color,
-                        alpha=0.75, linewidth=0)
         ax.text(-0.02 * xmax, base + 0.3, label, ha="right", va="center", fontsize=size,
                 color=DARK if color == BETWEEN else color)
-        top = peak(v)
+        top = peak(v) if len(v) else None
+        if len(v):
+            h, _ = np.histogram(v, bins=bins)
+            h = h / h.max() * 0.85 if h.max() else h
+            ax.fill_between(bins, base, base + np.r_[h, h[-1]], step="post", color=color,
+                            alpha=0.75, linewidth=0)
         if top is not None:
             ax.plot([top, top], [base, base + 0.9], color=DARK, lw=0.7)
         for x, text in ((KS_COLUMNS[0], "–" if top is None else f"{top:.2f}"),
-                        (KS_COLUMNS[1], f"{np.median(v):.2f}")):
+                        (KS_COLUMNS[1], f"{np.median(v):.2f}" if len(v) else "–")):
             ax.annotate(text, (1, (base + 0.3) / len(rows)), xycoords="axes fraction",
                         xytext=(x, 0), textcoords="offset points", ha="right", va="center",
                         fontsize=size)
@@ -766,34 +779,58 @@ def _ks_matrix(run: Run, order: list, data: dict):
 
 
 def _ks_splits(run: Run, order: list, data: dict, own: dict, tree):
-    """The species tree with its splits numbered, beside one row per split: the Ks of all
-    genome pairs that the split separates. Duplicates of each genome get rows of their own."""
-    number, rows = {}, []
+    """Above: the species tree and, level with each tip, the Ks of the duplicates in that genome.
+    Below, on the same axis: one row per split of the tree, youngest first, with the Ks of all
+    genome pairs that the split separates. Splits carry the same number in the tree."""
+    splits = []
     for node in tree.walk():
-        if not node.children:
-            continue
         groups = [c.leaf_names() for c in node.children]
         vals = [data[k] for i, x in enumerate(groups) for y in groups[i + 1:]
                 for a in x for b in y for k in ((a, b), (b, a)) if k in data]
         if vals:
-            number[id(node)] = len(number) + 1
-            rows.append((str(number[id(node)]), np.concatenate(vals), BETWEEN))
-    rows += [(run.label(g), v, WITHIN) for g, v in own.items()]
-    n = len(order)
-    row_mm = min(9.0, 220.0 / len(rows))
-    h = max(row_mm * len(rows), 5.0 * n) + 18
+            splits.append((id(node), np.concatenate(vals), " | ".join(
+                run.label(g[0]) + (f" +{len(g) - 1}" if len(g) > 1 else "") for g in groups)))
+    splits.sort(key=lambda x: _ks_age(x[1]))
+    number = {node: k for k, (node, _, _) in enumerate(splits, 1)}
+    n, m = len(order), len(splits)
+    row_mm = max(2.5, min(8.5, 200.0 / (n + m)))
+    foot, gap, head = 10, 13, 8
+    h = row_mm * (n + m) + foot + gap + head
     name_mm = max(len(run.label(g)) for g in order) * 1.15 + 3
     tree_w = 38.0
+    left = tree_w + name_mm + 3
     fig = plt.figure(figsize=(WIDTH_MM * MM, h * MM))
-    left = tree_w + 2 * name_mm + 2
-    _ks_rows(fig.add_axes([left / WIDTH_MM, 10 / h, (WIDTH_MM - left - KS_RIGHT_MM) / WIDTH_MM,
-                           (h - 18) / h]), rows, (h - 18) / len(rows))
-    _ks_key(fig.axes[0])
+
+    def axes(bottom, rows):
+        return fig.add_axes([left / WIDTH_MM, bottom / h, (WIDTH_MM - left - KS_RIGHT_MM)
+                             / WIDTH_MM, rows * row_mm / h])
+
+    xmax = _ks_limit([v for _, v, _ in splits] + list(own.values()))
+    tips_at = foot + m * row_mm + gap
+    upper, lower = axes(tips_at, n), axes(foot, m)
+    none = np.array([])
+    _ks_rows(upper, [("", own.get(g, none), WITHIN) for g in order], row_mm, xmax)
+    _ks_rows(lower, [("", v, BETWEEN) for _, v, _ in splits], row_mm, xmax)
+    upper.set_xlabel("")
+    upper.tick_params(labelbottom=False)
+    for ax, color, text in ((upper, WITHIN, "within each genome"),
+                            (lower, BETWEEN, "between genomes, per split")):
+        ax.grid(axis="x", color="0.88", lw=0.4)
+        ax.set_axisbelow(True)
+        ax.annotate(text, (0, 1), xycoords="axes fraction", xytext=(0, 3),
+                    textcoords="offset points", fontsize=6.5, color=color)
+    size = min(6.5, row_mm * 2.4, (left - 12) / max(len(t) for _, _, t in splits) / 0.18)
+    for k, (_, _, sides) in enumerate(splits, 1):
+        y = (m - k + 0.3) / m
+        _number(lower, 0, y, k, xycoords="axes fraction", xytext=(-9, 0),
+                textcoords="offset points")
+        lower.annotate(sides, (0, y), xycoords="axes fraction", xytext=(-18, 0),
+                       textcoords="offset points", ha="right", va="center", fontsize=size)
     tx, ty = _tree_layout(tree, order)
     depth = max(tx.values()) or 1.0
-    tax = fig.add_axes([2 / WIDTH_MM, 10 / h, (tree_w + name_mm) / WIDTH_MM, (h - 18) / h])
+    tax = fig.add_axes([2 / WIDTH_MM, tips_at / h, (tree_w + name_mm) / WIDTH_MM, n * row_mm / h])
     tax.set_xlim(-3, tree_w + name_mm - 3)
-    tax.set_ylim(n - 0.5, -0.5)
+    tax.set_ylim(n - 0.7, -0.7)                 # tips level with the numbers of their row
     tax.axis("off")
     x = {k: v / depth * (tree_w - 5) for k, v in tx.items()}
     for node in tree.walk():
@@ -812,19 +849,17 @@ def _ks_splits(run: Run, order: list, data: dict, own: dict, tree):
     for node in tree.walk():
         if id(node) in number:
             px, py = x[id(node)], ty[id(node)]
-            while any(abs(px - a) < 3.2 and abs(py - b) * (h - 18) / n < 3.2 for a, b in placed):
+            while any(abs(px - a) < 3.2 and abs(py - b) * row_mm < 3.2 for a, b in placed):
                 px -= 0.4
             placed.append((px, py))
-            tax.text(px, py, str(number[id(node)]), ha="center", va="center", fontsize=5.5,
-                     color="white", bbox=dict(boxstyle="circle,pad=0.22", facecolor=BETWEEN,
-                                              edgecolor="none"), zorder=5)
+            _number(tax, px, py, number[id(node)])
     return fig
 
 
 def ks_figure(run: Run, stem: str, order: list) -> None:
     """Ks of syntenic gene pairs. Up to 8 genomes: one row per genome pair, and one per genome
     for its own duplicates. More: a matrix of medians, then (second page of the PDF,
-    ks_splits.png) one row per split of the species tree and the same rows per genome."""
+    ks_splits.png) the species tree beside the duplicates of each genome, over one row per split."""
     _style()
     data = {}
     for i, a in enumerate(order):

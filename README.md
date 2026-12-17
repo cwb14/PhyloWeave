@@ -74,7 +74,7 @@ Every genome is also compared with itself. Given one genome, PhyloWeave draws it
 | `dispersed` | The copy is anywhere else |
 | `single` | No copy found |
 
-In `ks.pdf` the duplicates of each genome (orange) sit beside the splits between genomes (blue). A duplication peak to the right of a split is older than that split, so both lineages inherited it.
+In `ks.pdf` the duplicates of each genome (orange) share an axis with the splits between genomes (blue). A duplication peak to the right of a split is older than that split, so both lineages inherited it.
 
 One genome cannot tell you whether its two halves came from one species or two. Add relatives, and PhyloWeave [checks for that](#polyploids). The pairs between two subgenomes given separately are their homoeologs.
 
@@ -105,7 +105,7 @@ Start with `phyloweave.pdf`. Every figure is saved as PDF (vector) and PNG (300 
 | File | What it is |
 |---|---|
 | `phyloweave.pdf` | Species tree, chromosomes to scale, synteny ribbons |
-| `ks.pdf` | Ks between genomes and within each genome, as distributions. With more than 8 genomes, page 1 is a heatmap of all pairs and page 2 the distributions, one per split of the tree (if a tree was built) |
+| `ks.pdf` | Ks between genomes and within each genome, as distributions. With more than 8 genomes, page 1 is a heatmap of all pairs and page 2 the tree with the distributions: each genome's own duplicates beside its name, and below them one row per numbered split (if a tree was built) |
 | `dotplots/` | Dotplots colored by Ks: every pair up to 8 genomes, neighbors in the figure beyond that, and each genome against itself |
 | `identity.pdf` | Nucleotide identity along chromosomes (`--identity`) |
 | `genomes.tsv` | Per genome: size, genes found, genes used for the tree, and how many are of each [kind](#duplicated-genes). The kinds add up to `genes_compared_with_self`, which is more than `genes` because diverged copies are included |
@@ -124,7 +124,7 @@ Coordinates in all tables are 0-based, half-open, as in BED.
 
 | `ks.pdf`, page 1 | `ks.pdf`, page 2 | `dotplots/` |
 |---|---|---|
-| ![Median Ks between every pair of Brassica genomes](docs/img/ks.png) | ![Species tree with numbered splits beside the Ks distribution of each split and of the duplicates in each genome](docs/img/ks_splits.png) | ![Dotplot of cabbage against radish, colored by Ks](docs/img/dotplot.png) |
+| ![Median Ks between every pair of Brassica genomes](docs/img/ks.png) | ![Species tree with the Ks distribution of the duplicates in each genome beside its name, over the Ks distribution of each numbered split](docs/img/ks_splits.png) | ![Dotplot of cabbage against radish, colored by Ks](docs/img/dotplot.png) |
 
 **Reading the results**
 

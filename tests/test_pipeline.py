@@ -674,3 +674,41 @@ def test_ks_figure_without_a_tree_and_without_leftovers(finished_run, tmp_path):
     assert (run_dir / "ks_splits.png").exists()
     plot.ks_figure(run, str(run_dir / "ks"), ["B"])             # nothing to draw
     assert not any((run_dir / f).exists() for f in ("ks.pdf", "ks.png", "ks_splits.png"))
+
+
+def test_splits_page_lines_up_with_its_tree():
+    """Every genome's duplicates sit level with its name, also when it has none; splits are
+    numbered by age, with the same numbers in the tree and beside their rows."""
+    import numpy as np
+    from phyloweave import newick, plot
+    ids = ["A", "B", "C", "D"]
+    tree = newick.parse("(((A:1,B:1):1,C:2):1,D:3);")
+    rng = np.random.default_rng(1)
+    level = {frozenset("AB"): 0.1, frozenset("AC"): 0.3, frozenset("BC"): 0.3}
+    data = {(a, b): rng.normal(level.get(frozenset((a, b)), 0.8), 0.02, 200)
+            for i, a in enumerate(ids) for b in ids[i + 1:]}
+    own = {g: rng.normal(0.5, 0.02, 200) for g in "ABD"}                # none in C
+
+    class Run:
+        def label(self, g):
+            return "genome " + g
+    plot._style()
+    fig = plot._ks_splits(Run(), ids, data, own, tree)
+    fig.canvas.draw()
+    upper, lower, tax = fig.axes
+
+    def height(text):                      # on the page, whatever coordinates the text uses
+        box = text.get_window_extent()
+        return (box.y0 + box.y1) / 2
+    names = {t.get_text(): height(t) for t in tax.texts if t.get_text().startswith("genome")}
+    for i, g in enumerate(ids):
+        row = upper.transAxes.transform((0, (len(ids) - 1 - i + 0.3) / len(ids)))[1]
+        assert abs(names["genome " + g] - row) < 1.5
+    assert upper.get_xlim() == lower.get_xlim()
+    rows = [t.get_text() for t in lower.texts]
+    sides = [t for t in rows if "|" in t]
+    assert sides == ["genome A | genome B", "genome A +1 | genome C", "genome A +2 | genome D"]
+    numbers = {t.get_text(): t.xy[1] for t in tax.texts if t.get_text().isdigit()}
+    assert numbers == {"1": 0.5, "2": 1.25, "3": 2.125}
+    assert [t for t in rows if t.isdigit()] == ["1", "2", "3"]
+    plot.plt.close(fig)

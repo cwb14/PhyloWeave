@@ -26,7 +26,7 @@ For every syntenic pair the two proteins are aligned (global, BLOSUM62, gap open
 
 `pairs.tsv` gives the median and the peak: the highest point of a smoothed distribution (Gaussian kernel, Silverman's bandwidth, Ks up to 2, at least 30 pairs). Fast genes and old duplicates form a long tail to the right that raises the median and leaves the peak in place. Between rice and *Brachypodium*, for example, the peak is 0.48 and the median 0.65.
 
-`ks.pdf` shows one distribution per genome pair and one for the duplicates within each genome (section 6). With more than 8 genomes it has two pages: a heatmap of the medians, and the species tree with its splits numbered, beside one distribution per split. A split's distribution pools all genome pairs that it separates.
+`ks.pdf` shows one distribution per genome pair and one for the duplicates within each genome (section 6). With more than 8 genomes it has two pages: a heatmap of the medians, and the species tree with the distributions. The duplicates of each genome are level with its name in the tree. Below them, each numbered split has a row, youngest first, that pools all genome pairs the split separates. Its label names one genome from each side and counts the others: `B. rapa +2 | B. napus C +2` separates two groups of three.
 
 ## 5. Species tree
 
