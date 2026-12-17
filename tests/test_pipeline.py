@@ -1,5 +1,6 @@
 """End-to-end run on synthetic genomes with a known history (see conftest.py)."""
 import os
+import re
 
 from conftest import DECOY_GENE, GENES_PER_CHROM, INVERSION
 
@@ -165,8 +166,7 @@ def test_bad_input_stops_before_any_work(dataset, tmp_path):
     import pytest
     from phyloweave.cli import main
     g = dataset["genomes"]
-    for args in (["-g", g["A"], "-p", dataset["proteins"]],                       # one genome
-                 ["-g", g["A"], g["A"], "-p", dataset["proteins"]],               # same ID twice
+    for args in (["-g", g["A"], g["A"], "-p", dataset["proteins"]],               # same ID twice
                  ["-g", g["A"], str(tmp_path / "nope.fa"), "-p", dataset["proteins"]],
                  ["-g", g["A"], g["B"], "-p", dataset["proteins"], "--outgroup", "Z"]):
         with pytest.raises(SystemExit) as err:
@@ -526,3 +526,151 @@ def test_polyploid_with_one_parent_missing_is_not_called_a_relative_of_the_outgr
     assert leaf["A"].parent is leaf["B"].parent and leaf["H"].parent is leaf["A"].parent.parent
     # H's own branch is that of the C lineage: far longer than that of A, whose copy it is not
     assert leaf["H"].length > 2 * leaf["A"].length
+
+
+# ---------------------------------------------------------------- duplicated genes
+
+def _doubled_genome(path, proteins):
+    """One genome with a known past: the first 25 of chr1's 40 genes sit on chr2 as diverged
+    copies in the same order (a genome doubling), chr3 holds a tandem pair, and one chr3 gene
+    has a lone copy at the end of chr2. Returns name -> [(seq, start, end)]."""
+    import random
+    from conftest import SENSE, _build, _mutate_cds, _random_dna, translate
+    rng = random.Random(11)
+
+    def gap():
+        return ("spacer", _random_dna(rng, rng.randint(500, 1200)))
+
+    cds = {f"{c}_g{i:02d}": "ATG" + "".join(rng.choice(SENSE) for _ in range(199))
+           for c, n in (("chr1", 40), ("chr3", 30)) for i in range(n)}
+    parts = {c: [gap()] for c in ("chr1", "chr2", "chr3")}
+
+    def put(chrom, name, seq):
+        parts[chrom].extend([("gene", name, rng.choice("+-"), seq), gap()])
+
+    for name, seq in cds.items():
+        put(name[:4], name, seq)
+        if name == "chr3_g10":
+            put("chr3", name, _mutate_cds(rng, seq, 0.1))
+    for i in range(25):
+        put("chr2", f"chr1_g{i:02d}", _mutate_cds(rng, cds[f"chr1_g{i:02d}"], 0.6))
+    put("chr2", "chr3_g20", _mutate_cds(rng, cds["chr3_g20"], 0.6))
+    where = {}
+    with open(path, "w") as out:
+        for c, p in parts.items():
+            seq, genes = _build(p)
+            out.write(f">{c}\n{seq}\n")
+            for name, start, end, _ in genes:
+                where.setdefault(name, []).append((c, start, end))
+    with open(proteins, "w") as out:
+        for name, seq in cds.items():
+            out.write(f">{name}\n{translate(seq)}\n")
+    return where
+
+
+def test_one_genome_gives_its_duplicated_genes(finished_run, tmp_path):
+    """The proteins are the genome's own, so each finds its own gene first; the diverged copies
+    must still be found, at the planted coordinates (0-based, half-open)."""
+    from phyloweave.cli import main
+    where = _doubled_genome(tmp_path / "W.fa", tmp_path / "own.faa")
+    out = tmp_path / "w"
+    args = ["-g", str(tmp_path / "W.fa"), "-p", str(tmp_path / "own.faa"), "-o", str(out), "-t", "4"]
+    main(args)
+    genes = table(out / "duplicates" / "W.genes.tsv")
+    kind = {(r["seq"], int(r["start"]), int(r["end"])): r["kind"] for r in genes}
+    assert len(kind) == len(genes) == sum(len(v) for v in where.values())
+    for name, places in where.items():
+        want = ("tandem" if name == "chr3_g10" else "dispersed" if name == "chr3_g20"
+                else "syntenic" if len(places) == 2 else "single")
+        assert [kind[p] for p in places] == [want] * len(places), name
+    blocks = table(out / "duplicates" / "W.blocks.tsv")
+    assert [(b["seq_a"], b["seq_b"], b["gene_pairs"]) for b in blocks] == [("chr1", "chr2", "25")]
+    pairs = {(r["seq_a"], int(r["start_a"]), r["seq_b"], int(r["start_b"]))
+             for r in table(out / "duplicates" / "W.pairs.tsv")}
+    assert pairs == {(a[0], a[1], b[0], b[1]) for a, b in
+                     (where[f"chr1_g{i:02d}"] for i in range(25))}
+    row = table(out / "genomes.tsv")[0]
+    assert (row["syntenic_duplicates"], row["tandem_duplicates"], row["dispersed_duplicates"]) \
+        == ("50", "2", "2")
+    for name in ("phyloweave.pdf", "ks.pdf", os.path.join("dotplots", "W.vs.W.png")):
+        assert os.path.getsize(out / name) > 0, name
+    kinds = ("syntenic_duplicates", "tandem_duplicates", "dispersed_duplicates", "single_genes")
+    assert sum(int(row[k]) for k in kinds) == int(row["genes_compared_with_self"]) == len(genes)
+    known = genes_at(str(out), "W")                     # the ordinary genes are all here, unmoved
+    here = {r["gene"]: (r["seq"], int(r["start"]), int(r["end"]), r["strand"]) for r in genes}
+    assert all(here[name] == place for name, place in known.items())
+    assert not (out / "work" / "duplicates" / "W").exists()            # large files are gone
+    stamp = os.path.getmtime(out / "duplicates" / "W.genes.tsv")
+    main(args)                                                          # nothing is redone
+    assert os.path.getmtime(out / "duplicates" / "W.genes.tsv") == stamp
+
+
+def test_undoubled_genomes_have_no_duplicate_blocks(finished_run, dataset):
+    for gid in "ABCDO":
+        assert table(os.path.join(finished_run, "duplicates", f"{gid}.blocks.tsv")) == []
+    kinds = [r["kind"] for r in table(os.path.join(finished_run, "duplicates", "D.genes.tsv"))]
+    assert kinds.count("dispersed") == 2 and kinds.count("single") == len(kinds) - 2  # the decoy
+
+
+def test_ks_figure_of_many_genomes_has_a_page_per_split(finished_run, tmp_path):
+    """More than 8 genomes: the matrix first, then one row per split of the tree."""
+    import shutil
+    from phyloweave import plot
+    run_dir = tmp_path / "copy"
+    shutil.copytree(finished_run, run_dir)
+    run = plot.Run(str(run_dir), list("ABCDO"), {})
+    old, plot.MAX_KS_ROWS = plot.MAX_KS_ROWS, 5
+    try:
+        plot.ks_figure(run, str(run_dir / "many"), list("ABCDO"))
+    finally:
+        plot.MAX_KS_ROWS = old
+    assert len(re.findall(rb"/Type /Page\b", (run_dir / "many.pdf").read_bytes())) == 2
+    assert (run_dir / "many.png").exists() and (run_dir / "many_splits.png").exists()
+
+
+def test_genome_in_many_pieces_is_drawn_with_its_duplicates(tmp_path):
+    """No piece holds 1% of the duplicated genes; the circle and dotplot still show blocks."""
+    from phyloweave import plot
+    n = 130
+    for d in ("work/genes", "genes", "duplicates"):
+        (tmp_path / d).mkdir(parents=True)
+    seqs = [f"s{i}" for i in range(2 * n)]
+    (tmp_path / "work/genes/F.sizes.tsv").write_text("".join(f"{s}\t10000\n" for s in seqs))
+    bed, pairs, blocks = [], ["h"], ["h"]
+    for i in range(n):
+        a, b = seqs[2 * i], seqs[2 * i + 1]
+        for k in range(5):
+            x, y, s, e = f"{a}_{k}", f"{b}_{k}", 1000 * k, 1000 * k + 500
+            bed += [f"{a}\t{s}\t{e}\t{x}\t0\t+", f"{b}\t{s}\t{e}\t{y}\t0\t+"]
+            pairs.append(f"{x}\t{a}\t{s}\t{e}\t{y}\t{b}\t{s}\t{e}\t{i + 1}\t0.9\t0.1\t0.5")
+        blocks.append(f"{i + 1}\t{a}\t0\t4500\t{b}\t0\t4500\t+\t5\t0.5")
+    (tmp_path / "genes/F.bed").write_text("\n".join(bed) + "\n")
+    (tmp_path / "duplicates/F.genes.tsv").write_text("h\n")
+    (tmp_path / "duplicates/F.pairs.tsv").write_text("\n".join(pairs) + "\n")
+    (tmp_path / "duplicates/F.blocks.tsv").write_text("\n".join(blocks) + "\n")
+    run = plot.Run(str(tmp_path), ["F"], {})
+    assert len(plot._drawn_seqs(run, "F", ["F"])) == plot.MAX_SEQS
+    plot.circle(run, "F", str(tmp_path / "circle"))
+    plot.dotplot(run, "F", "F", str(tmp_path / "dots"))
+    assert (tmp_path / "circle.png").exists() and (tmp_path / "dots.png").exists()
+
+
+def test_ks_figure_without_a_tree_and_without_leftovers(finished_run, tmp_path):
+    """Many genomes but no tree: the duplicates still get their page. Fewer genomes later:
+    the figures of the earlier run are gone."""
+    import shutil
+    import numpy as np
+    from phyloweave import plot
+    run_dir = tmp_path / "copy"
+    shutil.copytree(finished_run, run_dir)
+    (run_dir / "tree" / "species_tree.nwk").unlink()
+    run = plot.Run(str(run_dir), list("ABCDO"), {})
+    run.own_ks = lambda g: np.linspace(0.2, 0.6, 50) if g == "A" else np.array([])
+    old, plot.MAX_KS_ROWS = plot.MAX_KS_ROWS, 5
+    try:
+        plot.ks_figure(run, str(run_dir / "ks"), list("ABCDO"))
+    finally:
+        plot.MAX_KS_ROWS = old
+    assert (run_dir / "ks_splits.png").exists()
+    plot.ks_figure(run, str(run_dir / "ks"), ["B"])             # nothing to draw
+    assert not any((run_dir / f).exists() for f in ("ks.pdf", "ks.png", "ks_splits.png"))

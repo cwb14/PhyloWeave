@@ -24,6 +24,10 @@ Genes joined by syntenic pairs, in any pair of genomes, form an orthogroup. An o
 
 For every syntenic pair the two proteins are aligned (global, BLOSUM62, gap open 10, extend 0.5, free end gaps), the alignment is threaded back onto the codons, and KaKs_Calculator estimates Ka and Ks with the Yang and Nielsen (2000) method. Pairs with fewer than 50 aligned codons are skipped. Identical sequences are reported as Ks = 0, not dropped.
 
+`pairs.tsv` gives the median and the peak: the highest point of a smoothed distribution (Gaussian kernel, Silverman's bandwidth, Ks up to 2, at least 30 pairs). Fast genes and old duplicates form a long tail to the right that raises the median and leaves the peak in place. Between rice and *Brachypodium*, for example, the peak is 0.48 and the median 0.65.
+
+`ks.pdf` shows one distribution per genome pair and one for the duplicates within each genome (section 6). With more than 8 genomes it has two pages: a heatmap of the medians, and the species tree with its splits numbered, beside one distribution per split. A split's distribution pools all genome pairs that it separates.
+
 ## 5. Species tree
 
 Orthogroups present in at least half of the genomes (never fewer than four), with at most four genes in any genome, are used. For each one: protein alignment with MAFFT, codon alignment trimmed with trimAl (`-gappyout`), gene tree with IQ-TREE (`GTR+G`, aBayes branch support). The tips of a gene tree are genes, so a genome can appear in it more than once.
@@ -60,13 +64,34 @@ One gene per genome goes into the branch-length alignment. An orthogroup is used
 
 The table (genome ID, sequence name, subgenome; tabs or spaces; `#` lines ignored) is applied before anything else: each listed genome is written as one FASTA per subgenome under `work/subgenomes/`, named `<genome>_<subgenome>`, and every later step treats these as separate genomes. The result is the same as giving the subgenomes as separate files. Sequences of a listed genome that are not in the table are left out, and the log counts them. A sequence name that is not in the genome stops the run.
 
-## 6. Nucleotide identity (`--identity`)
+## 6. Duplicated genes (`duplicates/`)
+
+Each genome is compared with itself. The search in section 1 keeps only near-best matches, so a protein leads to its gene and not to that gene's diverged copies; with proteins of the same species it finds almost none. The proteins are therefore aligned a second time, keeping matches that score at least half of the best (`-p 0.3 -N 9 --outn 9 --outs 0.5 --outc 0.5`). Genes found only in this search are named `<genome>_d000001` and appear in `duplicates/` only; genes already known keep their names and positions, and all other results come from the first search. In `genomes.tsv`, `genes_compared_with_self` counts both, and the four kinds add up to it.
+
+Two genes that carry the same protein are copies. Each gene gets the first kind that fits:
+
+1. **syntenic**: it lies in a block of copies in the same order, found as in section 2. Two differences: a pair needs 70% of the best score of either gene, not 99%, because a genome can hold several rounds of duplication and 99% would keep only the youngest; and tandem copies count as one gene, so that two tandem arrays of one family are not a block. Proteins with more than eight copies are not used to find blocks.
+2. **tandem**: a copy lies within 20 genes on the same chromosome.
+3. **dispersed**: a copy lies anywhere else.
+4. **single**: no copy was found.
+
+| File | Holds |
+|---|---|
+| `<genome>.genes.tsv` | Every gene with its position, kind and syntenic copies |
+| `<genome>.pairs.tsv` | Every syntenic pair with both positions, block, Ka and Ks |
+| `<genome>.blocks.tsv` | Every block with its two regions, gene pairs and median Ks |
+
+The median Ks of the blocks separates rounds of duplication better than single pairs do. In maize the blocks gather near 0.28 (the maize tetraploidy) and near 1.8 (older rounds), with few in between. These medians lie above the peak of the single pairs (0.17 in maize) because each block holds some fast genes; compare blocks with blocks, and use the peak for dates. In the circle drawn for a single genome, blocks above twice the Ks of the main round are gray.
+
+PhyloWeave does not name a duplication event or fit a number of events to the Ks distribution. It does not say from one genome whether a polyploid is an auto- or an allopolyploid: that needs relatives, and [section 5](#duplicated-genes-treeduplicated_genestsv) uses them.
+
+## 7. Nucleotide identity (`--identity`)
 
 The syntenic regions of two genomes are aligned with minimap2 (`-x asm20`). An alignment counts only if it lies between the same syntenic genes in both genomes, so a transposon that aligns to a copy elsewhere is ignored. Identity is matches / (matches + mismatches + gaps), each gap counted once whatever its length, summed in windows along the first genome of the pair. The window is the genome size divided by 500, rounded down to 1, 2 or 5 × 10^k (minimum 10 kb).
 
 Identity is measured on the bases that align. As genomes diverge, less of the non-coding sequence aligns and what remains is the conserved part, so identity is an upper bound on genome-wide similarity. `pairs.tsv` therefore reports the aligned share next to it. A stricter minimap2 preset would align less and report a higher identity (measured on a 9.7-Mb block of *Arabidopsis thaliana* chromosome 4 against *A. lyrata*: asm5 96.3% over 0.6 Mb, asm10 93.8% over 3.4 Mb, asm20 91.4% over 6.1 Mb), which is why the most permissive preset is used.
 
-## 7. Chromosomes matched to the reference (`chromosomes.tsv`, `--standardize`)
+## 8. Chromosomes matched to the reference (`chromosomes.tsv`, `--standardize`)
 
 The first genome you list is the reference. Every sequence of every other genome is matched to the reference chromosome that holds most of its syntenic gene partners. `chromosomes.tsv` reports, per sequence:
 
@@ -82,7 +107,7 @@ Standardizing is meant for genomes whose chromosomes correspond one-to-one to th
 
 PhyloWeave reports divergence in substitutions, not in years. Years need one number the genomes do not hold: a substitution rate, or the known age of at least one split. With either, there are two routes.
 
-**From Ks, one pair at a time.** Age = Ks / (2 × rate), with the rate in synonymous substitutions per site per year. A median Ks of 0.14 at a rate of 7 × 10⁻⁹ is 10 million years. The medians are in `pairs.tsv`. Gene copies begin to diverge in the ancestral population, before the species split, so recent splits come out somewhat too old.
+**From Ks, one pair at a time.** Age = Ks / (2 × rate), with the rate in synonymous substitutions per site per year. A Ks of 0.14 at a rate of 7 × 10⁻⁹ is 10 million years. Use `ks_peak` in `pairs.tsv`, or `ks_median` when two genomes are so close that the peak is at zero. The peak of a genome's own duplicates (`duplicate_ks_peak` in `genomes.tsv`) dates a whole-genome duplication the same way. Gene copies begin to diverge in the ancestral population, before the species split, so recent splits come out somewhat too old.
 
 **From the tree, all splits at once.** IQ-TREE, which is installed with PhyloWeave, can date the tree from known split ages (least-squares dating, [To et al. 2016](https://doi.org/10.1093/sysbio/syv068)). Write each known split as two genomes that span it, a tab, and its age as a negative number. Here the split between *Arabidopsis* and *Brassica* is set to 25 million years as an example:
 
@@ -109,6 +134,10 @@ python -m phyloweave.chronogram dated.timetree.nex -o chronogram --dates splits.
 
 **In the main figure.** Rerun the same `phyloweave` command with `--time-tree dated.timetree.nex`. Only the figures are redrawn. The main figure then shows the dated tree on a time axis, drawn as in the chronogram: each split at its age, its interval as a bar and a diamond where you gave the age. The axis reads million years ago, so give the ages in million years as above. Use the `.nex` file; the branch lengths in `dated.timetree.nwk` are in substitutions.
 
+![The Brassica figure with a dated tree: splits at their ages, intervals as bars, a diamond at the age that was given](img/brassica_dated.png)
+
+*The Brassica figure of the README drawn this way. The only age given is the example above, 25 million years for the split from* Arabidopsis *(diamond); all others follow from it. It shows what to expect, not a dating study: choose your own split ages.*
+
 ## Reruns
 
 Each step writes its results once and reuses them when the same command is run again, so an interrupted run resumes and a genome can be added without redoing the others. Input files are recognized by their content: if a genome, the protein file or the `--subgenomes` table has changed since the output directory was made, PhyloWeave stops and asks for a new directory or `--force`, which starts over. A subgenome counts as changed when it holds other sequences than before. An output directory made with version 1.0 gets its tree built again; everything else in it is reused.
@@ -131,8 +160,13 @@ Each step writes its results once and reuses them when the same command is run a
 | Genes per genome in a tree orthogroup | ≤ 4 | The copy limit above. |
 | Genome reported as having two ancestries | > 50% of its gene trees | Majority rule. |
 | Gene-tree branches read for duplicated genes | support ≥ 0.95 | The conventional level. Closely related genomes are joined in a random order in many gene trees. |
+| Duplicated genes: miniprot `--outs` | 0.5 | Majority rule: at least half of the protein's best score. The limit on rough matches (`-p 0.3`) lies below it, so that it decides. |
+| Duplicated genes: score margin | 0.7 | The usual C-score when several rounds of duplication are wanted. |
+| Duplicated genes: copies per protein | 8 | Three rounds of genome doubling. |
+| Ks peak | Ks ≤ 2, ≥ 30 pairs | Above 2 it is saturated; fewer pairs give a ragged distribution. |
+| Circle: older blocks in gray | > 2 × the main round | A drawing choice, made where the rounds lie apart in maize, *Brassica* and *Arabidopsis*. All blocks are in the table. |
 | Gene-tree model | GTR+G | One general model. Model selection per gene costs far more than it changes in a summary tree. |
-| minimap2 preset (`--identity`) | `asm20` | The most permissive assembly preset (see section 6). |
+| minimap2 preset (`--identity`) | `asm20` | The most permissive assembly preset (see section 7). |
 | Genomes aligned at once | as many as fit in 80% of free memory, at 14 bytes per genome base each | miniprot keeps an index of the whole genome in memory (measured: 12.9 bytes per base on a 4.4-Gb genome). |
 | Figures: sequences drawn | ≥ 1% of a genome's syntenic genes, at most 40 | Keeps unplaced scaffolds out of the picture. All sequences stay in the tables. |
 | `--standardize`: sequences renamed | ≥ 1% of a genome's syntenic genes | The same rule: a chromosome, not a stray scaffold. |

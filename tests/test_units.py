@@ -3,7 +3,8 @@ import gzip
 
 import pytest
 
-from phyloweave import identity, ks, lift, loci, newick, orthogroups, synteny, tree, util
+from phyloweave import (identity, ks, lift, loci, newick, orthogroups, paralogs, synteny, tree,
+                        util)
 from phyloweave.plot import palette, short_names
 
 
@@ -163,6 +164,54 @@ def test_best_scoring_copy_wins():
     anchors, _ = synteny.pair_synteny(a, b)
     partners = [b.loci[an.b].start for an in anchors if a.loci[an.a].start == 4000]
     assert partners == [4000]
+
+
+# ---------------------------------------------------------------- duplicated genes
+
+def test_two_tandem_arrays_are_not_a_block():
+    """4 x 4 copies of one family in two places: one duplicated gene, not four."""
+    layout = [("c1", "fam")] * 4 + [("c1", f"x{i}") for i in range(5)] + [("c2", "fam")] * 4
+    g = toy_genome("g", layout)
+    kind, group = paralogs.classify(g)
+    assert kind == ["tandem"] * 4 + ["single"] * 5 + ["tandem"] * 4
+    assert paralogs.self_synteny(g, group) == ([], [])
+
+
+def test_triplicated_region_gives_all_three_pairs():
+    g = toy_genome("g", [(c, f"p{i}") for c in ("c1", "c2", "c3") for i in range(10)])
+    _, group = paralogs.classify(g)
+    anchors, blocks = paralogs.self_synteny(g, group)
+    assert sorted((b.seq_a, b.seq_b, b.n) for b in blocks) == [
+        ("c1", "c2", 10), ("c1", "c3", 10), ("c2", "c3", 10)]
+    assert all(a.a < a.b for a in anchors)
+    assert paralogs.covered(blocks) == 3 * (9 * 1000 + 300)      # overlapping blocks count once
+
+
+def test_wider_search_keeps_gene_names_and_names_new_copies():
+    g = toy_genome("g", [("c1", "p1"), ("c1", "p2")])
+    new = model("c1", 1000, 1300, "p1", 300)            # p1's weaker match on p2's gene
+    copy = model("c1", 5000, 5300, "p2", 300)           # a copy seen only now
+    wide = paralogs.widen(g, [new, copy])
+    assert [wide.gene_name(i) for i in range(3)] == ["g_g000001", "g_g000002", "g_d000001"]
+    assert set(wide.loci[1].models) == {"p1", "p2"}
+
+
+def test_a_longer_weak_match_does_not_swallow_known_genes():
+    """A high-scoring match across two known genes joins one of them and moves neither."""
+    g = toy_genome("g", [("c1", "p1"), ("c1", "p2")])
+    wide = paralogs.widen(g, [model("c1", 0, 1300, "long", 5000)])
+    assert [(wide.gene_name(l.idx), l.start, l.end) for l in wide.loci] == [
+        ("g_g000001", 0, 300), ("g_g000002", 1000, 1300)]
+
+
+def test_ks_peak_ignores_the_tail_and_small_samples():
+    import numpy as np
+    rng = np.random.default_rng(1)
+    v = np.r_[rng.normal(0.4, 0.06, 2000), rng.uniform(0.4, 4, 1500)]
+    assert abs(ks.peak(v) - 0.4) < 0.04 and np.median(v) > 0.45
+    assert ks.peak(v[:10]) is None
+    assert ks.peak(np.zeros(100)) == 0.0
+    assert ks.peak(np.abs(rng.normal(0, 0.01, 3000))) < 0.005      # a peak at zero stays there
 
 
 # ---------------------------------------------------------------- orthogroups

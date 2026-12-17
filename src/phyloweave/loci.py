@@ -36,9 +36,10 @@ class Genome:
     models: list          # list[Model]
     loci: list            # list[Locus], sorted by (sequence order, start)
     locus_of: list        # model index -> locus index
+    names: list | None = None    # gene names, where they are not simply numbered
 
     def gene_name(self, locus_idx: int) -> str:
-        return f"{self.gid}_g{locus_idx + 1:06d}"
+        return self.names[locus_idx] if self.names else f"{self.gid}_g{locus_idx + 1:06d}"
 
     def save(self, path: str) -> None:
         with open(path + ".tmp", "wb") as out:
@@ -65,13 +66,14 @@ def _exon_overlap(a: tuple, b: tuple) -> int:
     return tot
 
 
-def build_loci(models: list, seq_order: dict) -> tuple:
+def build_loci(models: list, seq_order: dict, known: int = 0) -> tuple:
     """Greedy clustering in order of decreasing alignment score.
 
     The best-scoring model founds a locus. Each later model joins the locus whose
     representative it overlaps most (>= MIN_CDS_OVERLAP of the shorter coding length),
     or founds a new one. Clustering on representatives (not single linkage) stops chains
-    of partial overlaps from fusing neighbouring genes.
+    of partial overlaps from fusing neighbouring genes. The first `known` models go before all
+    others, so the loci they found stay exactly as they are whatever is added after them.
     """
     order = sorted(range(len(models)),
                    key=lambda i: (models[i].seq, models[i].strand, models[i].start))
@@ -90,7 +92,8 @@ def build_loci(models: list, seq_order: dict) -> tuple:
         active.append(i)
 
     by_score = sorted(range(len(models)),
-                      key=lambda i: (-models[i].score, models[i].seq, models[i].start))
+                      key=lambda i: (i >= known, -models[i].score, models[i].seq,
+                                     models[i].start))
     locus_of: dict = {}
     reps: list = []
     for i in by_score:
@@ -124,7 +127,7 @@ def build_loci(models: list, seq_order: dict) -> tuple:
     return loci, [rep_idx[locus_of[i]] for i in range(len(models))]
 
 
-def make_genome(gid: str, seqs: list, models: list) -> Genome:
+def make_genome(gid: str, seqs: list, models: list, known: int = 0) -> Genome:
     seq_order = {name: i for i, (name, _) in enumerate(seqs)}
-    loci, locus_of = build_loci(models, seq_order)
+    loci, locus_of = build_loci(models, seq_order, known)
     return Genome(gid=gid, seqs=seqs, models=models, loci=loci, locus_of=locus_of)

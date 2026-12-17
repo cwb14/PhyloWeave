@@ -1,4 +1,5 @@
-"""Figures: the weave (tree + chromosomes + synteny ribbons), dotplots and Ks distributions.
+"""Figures: the weave (tree + chromosomes + synteny ribbons), the circle (one genome against
+itself), dotplots and Ks distributions.
 
 Every figure is written as PDF (vector, editable text) and PNG (300 dpi).
 """
@@ -14,6 +15,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.backends.backend_pdf import PdfPages  # noqa: E402
 import numpy as np  # noqa: E402
 import matplotlib.colors as mcolors  # noqa: E402
 import matplotlib.patheffects as pe  # noqa: E402
@@ -21,6 +23,7 @@ from matplotlib.patches import PathPatch  # noqa: E402
 from matplotlib.path import Path  # noqa: E402
 
 from . import newick  # noqa: E402
+from .ks import SATURATED, peak  # noqa: E402
 from .util import MIN_SEQ_SHARE  # noqa: E402
 
 MM = 1 / 25.4
@@ -33,6 +36,7 @@ TOL_MUTED = ["#332288", "#88CCEE", "#44AA99", "#117733", "#999933", "#DDCC77", "
              "#882255", "#AA4499"]
 GRAY = "#B8B8B8"
 DARK = "#333333"
+MAX_KS_ROWS = 28        # genome pairs drawn one per row (8 genomes); beyond that a matrix
 
 
 def _style() -> None:
@@ -114,8 +118,23 @@ class Run:
                 for line in fh:
                     f = line.split("\t")
                     d[f[3]] = (f[0], (int(f[1]) + int(f[2])) // 2)
+            for f in self._own(gid, "genes"):       # with the copies only the wide search finds
+                d.setdefault(f[0], (f[1], (int(f[2]) + int(f[3])) // 2))
             self._genes[gid] = d
         return self._genes[gid]
+
+    def _own(self, gid: str, kind: str) -> list:
+        """Rows of a table of duplicated genes (duplicates/)."""
+        p = os.path.join(self.dir, "duplicates", f"{gid}.{kind}.tsv")
+        if not os.path.exists(p):
+            return []
+        with open(p) as fh:
+            fh.readline()
+            return [line.rstrip("\n").split("\t") for line in fh]
+
+    def own_ks(self, gid: str) -> np.ndarray:
+        """Ks of the syntenic duplicates of one genome, each pair once."""
+        return np.array([float(f[11]) for f in self._own(gid, "pairs") if f[11] != "NA"])
 
     def pair_file(self, a: str, b: str, kind: str):
         """(path, swapped) for a pair in either order."""
@@ -127,7 +146,11 @@ class Run:
         return None, False
 
     def anchors(self, a: str, b: str) -> list:
-        """[(gene_a, gene_b, block)] with a, b in the order asked for."""
+        """[(gene_a, gene_b, block)] with a, b in the order asked for. A genome against itself
+        gives every pair in both directions."""
+        if a == b:
+            rows = [(f[0], f[4], int(f[8])) for f in self._own(a, "pairs")]
+            return rows + [(y, x, blk) for x, y, blk in rows]
         p, sw = self.pair_file(a, b, "anchors")
         out = []
         if p:
@@ -140,6 +163,9 @@ class Run:
 
     def ks(self, a: str, b: str) -> dict:
         """{(gene_a, gene_b): Ks} in the order asked for."""
+        if a == b:
+            one = {(f[0], f[4]): float(f[11]) for f in self._own(a, "pairs") if f[11] != "NA"}
+            return {**one, **{(y, x): v for (x, y), v in one.items()}}
         p, sw = self.pair_file(a, b, "ks")
         out = {}
         if p:
@@ -166,6 +192,8 @@ def _drawn_seqs(run: Run, gid: str, neighbours: list) -> list:
             count[genes[ga][0]] += 1
     total = sum(count.values())
     keep = [s for s, n in count.most_common(MAX_SEQS) if n >= MIN_SEQ_SHARE * total]
+    if not keep and neighbours == [gid]:        # one genome in many small pieces
+        keep = [s for s, _ in count.most_common(MAX_SEQS)]
     order = {s: i for i, s in enumerate(run.sizes(gid))}
     return sorted(keep, key=lambda s: order[s])
 
@@ -477,6 +505,89 @@ def weave(run: Run, stem: str, chr_labels: bool = True, time_tree: str | None = 
     return info
 
 
+# ------------------------------------------------------------------ circle
+
+OLDER = 2               # a block at more than twice the Ks of the main round is an older one
+
+def circle(run: Run, gid: str, stem: str, chr_labels: bool = True) -> None:
+    """One genome against itself: chromosomes around a circle, a ribbon for every block of
+    duplicated genes, in the color of the chromosome that comes first. Blocks much older than
+    the main duplication (median Ks above OLDER times its level) lie beneath in gray."""
+    _style()
+    seqs = _drawn_seqs(run, gid, [gid])
+    note = not seqs                             # nothing duplicated: the bare chromosomes
+    if note:
+        sizes = run.sizes(gid)
+        big = sorted(sizes, key=lambda x: -sizes[x])[:MAX_SEQS]
+        seqs = [x for x in sizes if x in big and sizes[x] >= MIN_SEQ_SHARE * sizes[big[0]]]
+    size = {x: run.sizes(gid)[x] for x in seqs}
+    gap = 0.015 * 2 * math.pi
+    scale = (2 * math.pi - gap * len(seqs)) / sum(size.values())
+    start, at = {}, gap / 2
+    for x in seqs:
+        start[x] = at
+        at += size[x] * scale + gap
+    cols = dict(zip(seqs, palette(len(seqs))))
+
+    def xy(angle, radius):                      # clockwise from the top
+        return radius * math.sin(angle), radius * math.cos(angle)
+
+    def arc(a0, a1, radius):
+        n = max(2, int(abs(a1 - a0) / 0.02) + 2)
+        return [xy(a, radius) for a in np.linspace(a0, a1, n)]
+
+    fig = plt.figure(figsize=(120 * MM, 120 * MM))
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.set_xlim(-1.2, 1.2)
+    ax.set_ylim(-1.2, 1.2)
+    ax.axis("off")
+    genes = run.genes(gid)
+    blocks = defaultdict(list)
+    for a, b, blk in run.anchors(gid, gid):
+        (sa, ma), (sb, mb) = genes[a], genes[b]
+        if sa in start and sb in start and (start[sa], ma) < (start[sb], mb):
+            blocks[(blk, sa, sb)].append((start[sa] + ma * scale, start[sb] + mb * scale))
+    table = [(int(f[0]), int(f[8]), float(f[9])) for f in run._own(gid, "blocks") if f[9] != "NA"]
+    level = peak([ks for _, n, ks in table for _ in range(n)])      # each gene pair counts once
+    old = {blk for blk, _, ks in table if level and ks > OLDER * level}
+    ribbons, n_old = [], 0
+    for (blk, sa, _), pts in blocks.items():
+        a, b = np.array(pts).T
+        rising = len(a) < 2 or np.std(a) == 0 or np.std(b) == 0 or np.corrcoef(a, b)[0, 1] >= 0
+        b0, b1 = (b.min(), b.max()) if rising else (b.max(), b.min())
+        n_old += blk in old
+        ribbons.append((blk in old, a.max() - a.min(), a.min(), a.max(), b0, b1,
+                        "#DDDDDD" if blk in old else cols[sa]))
+    inner = 0.95
+    for _, _, a0, a1, b0, b1, color in sorted(ribbons, reverse=True):   # old, then wide first
+        first, second = arc(a0, a1, inner), arc(b1, b0, inner)
+        verts = first + [(0, 0), second[0]] + second[1:] + [(0, 0), first[0]]
+        codes = ([Path.MOVETO] + [Path.LINETO] * (len(first) - 1) + [Path.CURVE3] * 2
+                 + [Path.LINETO] * (len(second) - 1) + [Path.CURVE3] * 2)
+        ax.add_patch(PathPatch(Path(verts, codes), facecolor=color, edgecolor=color,
+                               linewidth=0.2, alpha=0.55))
+    labels = short_names(seqs)
+    for x in seqs:
+        a0, a1 = start[x], start[x] + size[x] * scale
+        ax.add_patch(plt.Polygon(arc(a0, a1, 1.03) + arc(a1, a0, 0.97), closed=True,
+                                 facecolor=cols[x], edgecolor=DARK, linewidth=0.5))
+        if chr_labels:
+            mid = (a0 + a1) / 2
+            ax.text(*xy(mid, 1.09), labels[x], ha="center", va="center", fontsize=6.5)
+    ax.text(-1.17, 1.15, run.label(gid), ha="left", va="top", fontsize=8)
+    if n_old:
+        ax.text(-1.17, -1.135, f"gray: older duplications (block median Ks > {OLDER * level:.2g})", ha="left",
+                va="top", fontsize=6)
+    if note:
+        ax.text(0, 0, "no block of duplicated genes", ha="center", va="center", fontsize=7)
+    bar = _nice(0.08 * sum(size.values()))
+    unit = ("Mb", 1e6) if bar >= 1e6 else ("kb", 1e3)
+    ax.plot([1.17 - bar * scale, 1.17], [-1.12] * 2, color=DARK, lw=0.8)
+    ax.text(1.17 - bar * scale / 2, -1.135, f"{bar / unit[1]:g} {unit[0]}", ha="center", va="top",
+            fontsize=6)
+    _save(fig, stem)
+
+
 # ------------------------------------------------------------------ dotplot
 
 def dotplot(run: Run, a: str, b: str, stem: str) -> None:
@@ -555,84 +666,198 @@ def dotplot(run: Run, a: str, b: str, stem: str) -> None:
 
 # ------------------------------------------------------------------ Ks
 
-def ks_figure(run: Run, stem: str, order: list) -> None:
-    """Ks distribution of syntenic gene pairs for every genome pair (rows), or a matrix of
-    medians when there are too many pairs to read as rows."""
-    _style()
-    pairs = [(a, b) for i, a in enumerate(order) for b in order[i + 1:]]
-    data = {}
-    for a, b in pairs:
-        v = np.array(list(run.ks(a, b).values()), dtype=float)
-        if len(v):
-            data[(a, b)] = v
-    if not data:
-        return
-    if len(data) > 28:
-        n = len(order)
-        m = np.full((n, n), np.nan)
-        for (a, b), v in data.items():
-            i, j = order.index(a), order.index(b)
-            m[i, j] = m[j, i] = float(np.median(v))
-        lab_mm = max(len(run.label(g)) for g in order) * 1.15 + 3
-        cell = min(7.0, (WIDTH_MM - lab_mm - 22) / n)
-        w, h = lab_mm + cell * n + 22, lab_mm + cell * n + 4
-        fig = plt.figure(figsize=(w * MM, h * MM))
-        ax = fig.add_axes([lab_mm / w, 2 / h, cell * n / w, cell * n / h])
-        im = ax.imshow(m, cmap="viridis")
-        ax.set_xticks(range(n))
-        ax.set_yticks(range(n))
-        ax.set_xticklabels([run.label(g) for g in order], rotation=90, fontsize=6)
-        ax.set_yticklabels([run.label(g) for g in order], fontsize=6)
-        ax.xaxis.tick_top()
-        ax.tick_params(length=0)
-        for sp in ax.spines.values():
-            sp.set_visible(False)
-        if n <= 12:
-            mid = (np.nanmin(m) + np.nanmax(m)) / 2
-            for i in range(n):
-                for j in range(n):
-                    if i != j and not np.isnan(m[i, j]):
-                        ax.text(j, i, f"{m[i, j]:.2f}", ha="center", va="center", fontsize=4.5,
-                                color="white" if m[i, j] < mid else "black")
-        cax = fig.add_axes([(lab_mm + cell * n + 3) / w, 2 / h, 3 / w, min(30.0, cell * n) / h])
-        cb = fig.colorbar(im, cax=cax)
-        cb.set_label("median Ks", fontsize=7)
-        cb.ax.tick_params(labelsize=6, length=2)
-        cb.outline.set_linewidth(0.5)
-        _save(fig, stem)
-        return
-    keys = sorted(data, key=lambda k: float(np.median(data[k])))
-    xmax = max(float(np.percentile(v, 97.5)) for v in data.values())
-    xmax = max(xmax, 1e-3)
+BETWEEN, WITHIN = OKABE_ITO[0], OKABE_ITO[1]     # colors: genome pairs, duplicates of a genome
+KS_COLUMNS = (22, 50)   # right edges of the two number columns, points from the axis
+KS_RIGHT_MM = 20        # room for them
+
+
+def _ks_page(rows: list):
+    """A page with nothing but rows."""
+    row_mm = min(11.0, 220.0 / len(rows))
+    label_mm = max(len(label) for label, _, _ in rows) * 1.2 + 8
+    w = min(WIDTH_MM, 98 + label_mm)
+    h = row_mm * len(rows) + 18
+    fig = plt.figure(figsize=(w * MM, h * MM))
+    left = label_mm + 2
+    ax = fig.add_axes([left / w, 10 / h, (w - left - KS_RIGHT_MM) / w, (h - 18) / h])
+    _ks_rows(ax, rows, row_mm)
+    if len({color for _, _, color in rows}) > 1:
+        _ks_key(ax)
+    return fig
+
+
+def _ks_rows(ax, rows: list, row_mm: float) -> None:
+    """One histogram per row, (label, values, color), youngest at the top, its peak marked."""
+    def center(v):
+        top, mid = peak(v), float(np.median(v))
+        return (mid if top is None else top, mid)
+
+    rows.sort(key=lambda r: center(r[1]))
+    xmax = max(float(np.percentile(v, 97.5)) for _, v, _ in rows)
+    xmax = min(SATURATED, max(xmax, 1e-3))
     bins = np.linspace(0, xmax, 81)
-    row_mm = min(11.0, 220.0 / len(keys))
-    label_mm = max(len(run.label(a)) + len(run.label(b)) for a, b in keys) * 1.25 + 8
-    fig_w = min(WIDTH_MM, 75 + label_mm)
-    fig_h = row_mm * len(keys) + 16
-    fig = plt.figure(figsize=(fig_w * MM, fig_h * MM))
-    left = (label_mm + 2) / fig_w
-    ax = fig.add_axes([left, 10 / fig_h, 1 - left - 0.12, 1 - 16 / fig_h])
-    for r, k in enumerate(keys):
-        v = data[k]
+    size = min(6.5, row_mm * 2.4)
+    for r, (label, v, color) in enumerate(rows):
         h, _ = np.histogram(v, bins=bins)
         h = h / h.max() * 0.85 if h.max() else h
-        base = len(keys) - 1 - r
-        ax.fill_between(bins, base, base + np.r_[h, h[-1]], step="post", color="#0072B2",
+        base = len(rows) - 1 - r
+        ax.fill_between(bins, base, base + np.r_[h, h[-1]], step="post", color=color,
                         alpha=0.75, linewidth=0)
-        med = float(np.median(v))
-        ax.plot([med, med], [base, base + 0.9], color="#D55E00", lw=0.9)
-        ax.text(-0.02 * xmax, base + 0.3, f"{run.label(k[0])} – {run.label(k[1])}", ha="right",
-                va="center", fontsize=6.5)
-        ax.text(xmax * 1.02, base + 0.3, f"{med:.3f}", ha="left", va="center", fontsize=6.5,
-                color="#D55E00")
-    ax.text(xmax * 1.02, len(keys) + 0.05, "median", ha="left", va="bottom", fontsize=6.5,
-            color="#D55E00")
+        ax.text(-0.02 * xmax, base + 0.3, label, ha="right", va="center", fontsize=size,
+                color=DARK if color == BETWEEN else color)
+        top = peak(v)
+        if top is not None:
+            ax.plot([top, top], [base, base + 0.9], color=DARK, lw=0.7)
+        for x, text in ((KS_COLUMNS[0], "–" if top is None else f"{top:.2f}"),
+                        (KS_COLUMNS[1], f"{np.median(v):.2f}")):
+            ax.annotate(text, (1, (base + 0.3) / len(rows)), xycoords="axes fraction",
+                        xytext=(x, 0), textcoords="offset points", ha="right", va="center",
+                        fontsize=size)
+    for x, text in zip(KS_COLUMNS, ("peak", "median")):
+        ax.annotate(text, (1, 1), xycoords="axes fraction", xytext=(x, 3),
+                    textcoords="offset points", ha="right", va="bottom", fontsize=size)
     ax.set_xlim(0, xmax)
-    ax.set_ylim(0, len(keys))
+    ax.set_ylim(0, len(rows))
     ax.set_yticks([])
     ax.spines["left"].set_visible(False)
     ax.set_xlabel("Ks (substitutions per synonymous site)")
-    _save(fig, stem)
+
+
+def _ks_key(ax) -> None:
+    for x, color, text in ((0, BETWEEN, "between genomes"), (70, WITHIN, "within a genome")):
+        ax.annotate(text, (0, 1), xycoords="axes fraction", xytext=(x, 9),
+                    textcoords="offset points", fontsize=6.5, color=color)
+
+
+def _ks_matrix(run: Run, order: list, data: dict):
+    """Median Ks of every genome pair as a heatmap."""
+    n = len(order)
+    m = np.full((n, n), np.nan)
+    for (a, b), v in data.items():
+        i, j = order.index(a), order.index(b)
+        m[i, j] = m[j, i] = float(np.median(v))
+    lab_mm = max(len(run.label(g)) for g in order) * 1.15 + 3
+    cell = min(7.0, (WIDTH_MM - lab_mm - 22) / n)
+    w, h = lab_mm + cell * n + 22, lab_mm + cell * n + 4
+    fig = plt.figure(figsize=(w * MM, h * MM))
+    ax = fig.add_axes([lab_mm / w, 2 / h, cell * n / w, cell * n / h])
+    im = ax.imshow(m, cmap="viridis")
+    ax.set_xticks(range(n))
+    ax.set_yticks(range(n))
+    ax.set_xticklabels([run.label(g) for g in order], rotation=90, fontsize=6)
+    ax.set_yticklabels([run.label(g) for g in order], fontsize=6)
+    ax.xaxis.tick_top()
+    ax.tick_params(length=0)
+    for sp in ax.spines.values():
+        sp.set_visible(False)
+    if n <= 12:
+        mid = (np.nanmin(m) + np.nanmax(m)) / 2
+        for i in range(n):
+            for j in range(n):
+                if i != j and not np.isnan(m[i, j]):
+                    ax.text(j, i, f"{m[i, j]:.2f}", ha="center", va="center", fontsize=4.5,
+                            color="white" if m[i, j] < mid else "black")
+    cax = fig.add_axes([(lab_mm + cell * n + 3) / w, 2 / h, 3 / w, min(30.0, cell * n) / h])
+    cb = fig.colorbar(im, cax=cax)
+    cb.set_label("median Ks", fontsize=7)
+    cb.ax.tick_params(labelsize=6, length=2)
+    cb.outline.set_linewidth(0.5)
+    return fig
+
+
+def _ks_splits(run: Run, order: list, data: dict, own: dict, tree):
+    """The species tree with its splits numbered, beside one row per split: the Ks of all
+    genome pairs that the split separates. Duplicates of each genome get rows of their own."""
+    number, rows = {}, []
+    for node in tree.walk():
+        if not node.children:
+            continue
+        groups = [c.leaf_names() for c in node.children]
+        vals = [data[k] for i, x in enumerate(groups) for y in groups[i + 1:]
+                for a in x for b in y for k in ((a, b), (b, a)) if k in data]
+        if vals:
+            number[id(node)] = len(number) + 1
+            rows.append((str(number[id(node)]), np.concatenate(vals), BETWEEN))
+    rows += [(run.label(g), v, WITHIN) for g, v in own.items()]
+    n = len(order)
+    row_mm = min(9.0, 220.0 / len(rows))
+    h = max(row_mm * len(rows), 5.0 * n) + 18
+    name_mm = max(len(run.label(g)) for g in order) * 1.15 + 3
+    tree_w = 38.0
+    fig = plt.figure(figsize=(WIDTH_MM * MM, h * MM))
+    left = tree_w + 2 * name_mm + 2
+    _ks_rows(fig.add_axes([left / WIDTH_MM, 10 / h, (WIDTH_MM - left - KS_RIGHT_MM) / WIDTH_MM,
+                           (h - 18) / h]), rows, (h - 18) / len(rows))
+    _ks_key(fig.axes[0])
+    tx, ty = _tree_layout(tree, order)
+    depth = max(tx.values()) or 1.0
+    tax = fig.add_axes([2 / WIDTH_MM, 10 / h, (tree_w + name_mm) / WIDTH_MM, (h - 18) / h])
+    tax.set_xlim(-3, tree_w + name_mm - 3)
+    tax.set_ylim(n - 0.5, -0.5)
+    tax.axis("off")
+    x = {k: v / depth * (tree_w - 5) for k, v in tx.items()}
+    for node in tree.walk():
+        if node.parent is not None:
+            tax.plot([x[id(node.parent)], x[id(node)]], [ty[id(node)]] * 2, color=DARK, lw=0.8)
+        if node.children:
+            ys = [ty[id(c)] for c in node.children]
+            tax.plot([x[id(node)]] * 2, [min(ys), max(ys)], color=DARK, lw=0.8)
+        else:
+            tax.plot([x[id(node)], tree_w - 4.5], [ty[id(node)]] * 2, color=GRAY, lw=0.4,
+                     ls=(0, (1, 2)))
+            tax.text(tree_w - 4, ty[id(node)], run.label(node.name), ha="left", va="center",
+                     fontsize=6.5)
+    # numbers are spread sideways where splits sit close together
+    placed = []
+    for node in tree.walk():
+        if id(node) in number:
+            px, py = x[id(node)], ty[id(node)]
+            while any(abs(px - a) < 3.2 and abs(py - b) * (h - 18) / n < 3.2 for a, b in placed):
+                px -= 0.4
+            placed.append((px, py))
+            tax.text(px, py, str(number[id(node)]), ha="center", va="center", fontsize=5.5,
+                     color="white", bbox=dict(boxstyle="circle,pad=0.22", facecolor=BETWEEN,
+                                              edgecolor="none"), zorder=5)
+    return fig
+
+
+def ks_figure(run: Run, stem: str, order: list) -> None:
+    """Ks of syntenic gene pairs. Up to 8 genomes: one row per genome pair, and one per genome
+    for its own duplicates. More: a matrix of medians, then (second page of the PDF,
+    ks_splits.png) one row per split of the species tree and the same rows per genome."""
+    _style()
+    data = {}
+    for i, a in enumerate(order):
+        for b in order[i + 1:]:
+            v = np.array(list(run.ks(a, b).values()), dtype=float)
+            if len(v):
+                data[(a, b)] = v
+    own = {g: v for g in order for v in [run.own_ks(g)] if len(v)}
+    pages = []
+    if len(data) > MAX_KS_ROWS:
+        pages.append((_ks_matrix(run, order, data), stem))
+        tree = run.tree()
+        if tree is not None:
+            for node in tree.walk():            # rows of the tree in the order of the matrix
+                node.children.sort(key=lambda c: min(order.index(x) for x in c.leaf_names()))
+            pages.append((_ks_splits(run, tree.leaf_names(), data, own, tree), stem + "_splits"))
+        elif own:                               # no tree could be built
+            rows = [(run.label(g), v, WITHIN) for g, v in own.items()]
+            pages.append((_ks_page(rows), stem + "_splits"))
+    elif data or own:
+        rows = [(f"{run.label(a)} – {run.label(b)}", v, BETWEEN) for (a, b), v in data.items()]
+        rows += [(run.label(g), v, WITHIN) for g, v in own.items()]
+        pages.append((_ks_page(rows), stem))
+    for old in (stem + ".pdf", stem + ".png", stem + "_splits.png"):   # of an earlier run
+        if os.path.exists(old):
+            os.remove(old)
+    if not pages:
+        return
+    with PdfPages(stem + ".pdf") as pdf:
+        for fig, path in pages:
+            pdf.savefig(fig)
+            fig.savefig(path + ".png", dpi=300)
+            plt.close(fig)
 
 
 # ------------------------------------------------------------------ identity

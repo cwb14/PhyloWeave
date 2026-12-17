@@ -13,6 +13,7 @@ Give PhyloWeave a set of genome FASTA files and the proteins of one related spec
 - **Genes** in every genome, placed by aligning the proteins you supply.
 - **Syntenic orthologs and blocks** for every pair of genomes (the riparian plot above, plus dotplots).
 - **Ks** of every syntenic gene pair, to date divergences and duplications.
+- **Duplicated genes** inside each genome, sorted into whole-genome, tandem and dispersed copies.
 - **A species tree** from syntenic genes, with support and gene-tree conflict for each branch.
 - **Nucleotide identity** along chromosomes (optional, `--identity`).
 
@@ -36,6 +37,8 @@ Tested on Linux. Everything comes from conda-forge and bioconda.
 phyloweave -g genomes/*.fa -p relative_proteins.faa -o results -t 32
 ```
 
+One genome is enough if its [duplicated genes](#duplicated-genes) are all you want.
+
 - `-g` genome assemblies (plain or gzipped). The file name becomes the genome's name, so `Oryza_sativa.fa` is shown as "Oryza sativa".
 - `-p` proteins of one annotated species, ideally from the same family. The annotation of one of the genomes you are comparing works well.
 - `--outgroup Amborella` roots the tree on that genome. Without it the tree is rooted at its midpoint.
@@ -55,6 +58,25 @@ A 1-Mb region of four *Arabidopsis* genomes ships with the repo. It runs in abou
 ```bash
 phyloweave -g example/genomes/*.fa.gz -p example/proteins.faa.gz -o example_out --outgroup Arabidopsis_thaliana --identity
 ```
+
+## Duplicated genes
+
+Every genome is also compared with itself. Given one genome, PhyloWeave draws its duplications as the main figure:
+
+<img src="docs/img/maize.png" width="480" alt="Maize against itself: chromosomes around a circle, joined by ribbons where they carry the same genes in the same order">
+
+*Maize alone, with sorghum proteins. Each ribbon joins two regions that carry the same genes in the same order, the two copies left by maize's [ancient tetraploidy](https://doi.org/10.1073/pnas.1101368108). Gray ribbons are older rounds of duplication. 7 minutes on 64 threads.*
+
+| Kind | What it is |
+|---|---|
+| `syntenic` | The copy sits among the same neighbors elsewhere in the genome: a whole-genome or large segmental duplication |
+| `tandem` | The copy is at most 20 genes away |
+| `dispersed` | The copy is anywhere else |
+| `single` | No copy found |
+
+In `ks.pdf` the duplicates of each genome (orange) sit beside the splits between genomes (blue). A duplication peak to the right of a split is older than that split, so both lineages inherited it.
+
+One genome cannot tell you whether its two halves came from one species or two. Add relatives, and PhyloWeave [checks for that](#polyploids). The pairs between two subgenomes given separately are their homoeologs.
 
 ## Polyploids
 
@@ -83,33 +105,34 @@ Start with `phyloweave.pdf`. Every figure is saved as PDF (vector) and PNG (300 
 | File | What it is |
 |---|---|
 | `phyloweave.pdf` | Species tree, chromosomes to scale, synteny ribbons |
-| `ks.pdf` | Ks of syntenic gene pairs, per genome pair |
-| `dotplots/` | Dotplots colored by Ks: every pair up to 8 genomes, neighbors in the figure beyond that |
+| `ks.pdf` | Ks between genomes and within each genome, as distributions. With more than 8 genomes, page 1 is a heatmap of all pairs and page 2 the distributions, one per split of the tree (if a tree was built) |
+| `dotplots/` | Dotplots colored by Ks: every pair up to 8 genomes, neighbors in the figure beyond that, and each genome against itself |
 | `identity.pdf` | Nucleotide identity along chromosomes (`--identity`) |
-| `genomes.tsv` | Per genome: size, genes found, genes used for the tree |
-| `pairs.tsv` | Per pair: syntenic gene pairs, blocks, share of each genome inside blocks, median Ks |
+| `genomes.tsv` | Per genome: size, genes found, genes used for the tree, and how many are of each [kind](#duplicated-genes). The kinds add up to `genes_compared_with_self`, which is more than `genes` because diverged copies are included |
+| `pairs.tsv` | Per pair: syntenic gene pairs, blocks, share of each genome inside blocks, median and peak Ks |
 | `orthogroups.tsv` | Syntenic orthologs across all genomes, one row per group |
 | `chromosomes.tsv` | Every chromosome matched to a chromosome of the first genome, and whether it runs the same way |
 | `standardized/` | The genomes rewritten to those names and orientations (`--standardize`) |
 | `tree/species_tree.nwk`, `tree/branch_support.tsv` | The tree and its support values |
 | `tree/duplicated_genes.tsv` | Per genome: how often its duplicated genes sit together or apart in the gene trees |
+| `duplicates/` | Per genome: the kind and copies of every gene, its syntenic pairs with Ka and Ks, and the duplicated blocks |
 | `synteny/` | Gene pairs (`*.anchors.tsv`) and blocks (`*.blocks.tsv`) per genome pair |
 | `ks/` | Ka, Ks and Ka/Ks of every syntenic gene pair |
 | `genes/` | Gene positions (BED), proteins and coding sequences per genome |
 
 Coordinates in all tables are 0-based, half-open, as in BED.
 
-| `ks.pdf` | `dotplots/` |
-|---|---|
-| ![Median Ks between every pair of Brassica genomes](docs/img/ks.png) | ![Dotplot of cabbage against radish, colored by Ks](docs/img/dotplot.png) |
+| `ks.pdf`, page 1 | `ks.pdf`, page 2 | `dotplots/` |
+|---|---|---|
+| ![Median Ks between every pair of Brassica genomes](docs/img/ks.png) | ![Species tree with numbered splits beside the Ks distribution of each split and of the duplicates in each genome](docs/img/ks_splits.png) | ![Dotplot of cabbage against radish, colored by Ks](docs/img/dotplot.png) |
 
 **Reading the results**
 
 - **Ribbons.** A ribbon that keeps its color and chromosome is conserved synteny. A color that moves to another chromosome is a translocation or fusion, a crossed ribbon is an inversion.
-- **Ks.** Synonymous substitutions per site between two gene copies. Larger means an older split: age = Ks / (2 × substitution rate per year). Above about 2 it is saturated and no longer informative.
+- **Ks.** Synonymous substitutions per site between two gene copies. Larger means an older split: age = Ks / (2 × substitution rate per year). Above about 2 it is saturated and no longer informative. Date from the peak of the distribution: old duplicates pull the median up. When two genomes are so close that the peak is at zero, use the median.
 - **Dotplots.** A diagonal is a syntenic block. Pieces at a clearly higher Ks than the main diagonals are older duplicates, for example from an ancient whole-genome duplication.
-- **Tree branches** carry two numbers in `branch_support.tsv`. *support* is the confidence that the branch is real (0 to 1; values below 0.95 are printed on the figure). *quartet_support* is the share of genes that agree with it. High support with low quartet support means the branch is real but many genes tell a different story, as expected after rapid speciation or hybridization. Branch lengths are substitutions per neutral site, not years. With one known split age, [one more command](docs/methods.md#dating-the-tree) turns them into dates.
-- **Duplicated genes.** Copies of a gene that sit *together* in a gene tree arose within that genome's own lineage (tandem duplicates, an autopolyploid). Copies that sit *apart*, next to different genomes, came from different ancestors. When most of a genome's genes do that, it is an allopolyploid or hybrid given as one file. The log says so and names the relatives. Its one tip then stands for only one of the two ancestries and can distort the tree around it. Split it with `--subgenomes` to see both.
+- **Tree branches** carry two numbers in `branch_support.tsv`. *support* is the confidence that the branch is real (0 to 1; values below 0.95 are printed on the figure). *quartet_support* is the share of genes that agree with it. High support with low quartet support means the branch is real but many genes tell a different story, as expected after rapid speciation or hybridization. Branch lengths are substitutions per neutral site, not years. With one known split age, [one more command](docs/methods.md#dating-the-tree) turns them into dates ([example](docs/methods.md#dating-the-tree)).
+- **Duplicated genes in the tree** (`tree/duplicated_genes.tsv`). Copies of a gene that sit *together* in a gene tree arose within that genome's own lineage (tandem duplicates, an autopolyploid). Copies that sit *apart*, next to different genomes, came from different ancestors. When most of a genome's genes do that, it is an allopolyploid or hybrid given as one file. The log says so and names the relatives. Its one tip then stands for only one of the two ancestries and can distort the tree around it. Split it with `--subgenomes` to see both.
 - **Chromosome table.** `match_share` is the share of a chromosome's syntenic genes that lie on the reference chromosome it is matched to. Near 1 is a one-to-one homolog; a low value is a rearranged chromosome, named after its best match. `--standardize` never touches your files, but a reversed chromosome has new coordinates, so standardize before you annotate.
 - **Identity** is measured on the bases that align, and diverged sequence aligns less. Read it together with `nt_aligned_share` in `pairs.tsv`.
 
@@ -122,17 +145,23 @@ Coordinates in all tables are 0-based, half-open, as in BED.
 | Tree: 9 Brassica genomes and subgenomes, radish, Arabidopsis | A, B and C genomes each form one group, and every subgenome sits with its diploid parent. All branches have support 1.0 |
 | Tree: 8 grasses (two each of *Oryza*, *Brachypodium* and *Poa*, plus *Digitaria* and *Saccharum*) | The accepted grass tree. All branches have support 1.0 |
 | Polyploids given as one file: *Brassica napus*, *B. juncea*, *B. carinata*, *Poa annua* and *Aegilops geniculata* (8.6 Gb), each with its diploid parents | All five reported as allopolyploids, with the right two parents named. Their gene copies sit next to different genomes in 56 to 96% of gene trees, against at most 4% in every other genome. *B. napus* is in 19,309 gene trees, 17,199 of them with two or more of its genes |
+| Duplicated genes: against MCScan (JCVI) on *A. thaliana* and *B. rapa*, each against itself | 88 and 94% of MCScan's pairs lie in PhyloWeave's blocks; 92 and 89% the other way round |
+| Duplicated genes: the same two genomes with their gene order shuffled (5 times) | 1 to 2 blocks on average, against 107 and 551 in the real order |
+| Duplicated genes: 8 grasses | Every genome peaks at Ks 0.84 to 0.97, above every split between them (0.60 at most), as expected of the [genome duplication older than the cereals](https://doi.org/10.1073/pnas.0307901101) |
+| Duplicated genes: 9 Brassica genomes and subgenomes, and radish | All peak at Ks 0.31 to 0.33: one shared event, older than the splits among them (0.16 at most) and younger than their split from Arabidopsis (0.39) |
 | `--subgenomes`: *B. napus* divided by a table, against its A and C subgenomes given as two files | Identical genes, gene pairs, orthogroups, Ks and tree |
 | Ks: against ParaAT + KaKs_Calculator on 6 Arabidopsis pairs | Medians agree within 0.001 |
 
 | Run | Threads | Time |
 |---|---|---|
-| Bundled example (4 × 1 Mb), with `--identity` | 8 | under 1 min |
-| 4 Arabidopsis genomes (120 to 225 Mb), with `--identity` | 32 | 15 min |
-| 8 grass genomes (0.26 to 1.1 Gb) | 96 | 6 min |
-| 11 Brassica genomes (120 to 526 Mb) | 96 | 16 min |
-| 4 Aegilops genomes (4.0 to 4.4 Gb each) | 56 | 11 min |
-| 3 Aegilops genomes, one an unsplit tetraploid of 8.6 Gb | 56 | 12 min |
+| Bundled example (4 × 1 Mb), with `--identity` | 8 | 1 min |
+| 4 Arabidopsis genomes (120 to 225 Mb), with `--identity` | 32 | 26 min |
+| Maize alone (2.2 Gb) | 64 | 7 min |
+| 8 grass genomes (0.26 to 1.1 Gb) | 96 | 13 min |
+| 11 Brassica genomes (120 to 526 Mb) | 96 | 28 min |
+| 4 Aegilops genomes (4.0 to 4.4 Gb each) | 56 | 28 min |
+
+Times are from a shared server under heavy load; a free machine is faster.
 
 Memory is set by the protein alignment: about 13 GB per Gb of genome, for each genome aligned at the same time. PhyloWeave aligns only as many genomes side by side as fit in the free memory. `--identity` needs about 0.7 GB per thread.
 

@@ -13,7 +13,8 @@ PhyloWeave: synteny and species tree from genome assemblies, no gene annotation 
 
 Give it genome FASTAs and the proteins of one related species. It finds the genes, the
 syntenic orthologs between every pair of genomes, their divergence (Ks), a species tree,
-and draws the tree next to the chromosomes with synteny ribbons.
+and the duplicated genes inside each genome, and draws the tree next to the chromosomes
+with synteny ribbons. One genome alone gives its duplicated genes.
 
 example:
   phyloweave -g genomes/*.fa -p relative_proteins.faa -o results -t 32

@@ -56,8 +56,11 @@ def open_text(path: str):
 
 
 def run_miniprot(genome: str, proteins: str, out_gff: str, threads: int,
-                 outn: int = MINIPROT_OUTN, verbose: bool = False) -> None:
-    """Align proteins to one genome. Writes out_gff atomically; skips if it exists."""
+                 outn: int = MINIPROT_OUTN, outs: float = MINIPROT_OUTS,
+                 chain: float | None = None, verbose: bool = False) -> None:
+    """Align proteins to one genome. Writes out_gff atomically; skips if it exists.
+    chain is miniprot's -p (its own default when None); with it, no more candidate places are
+    aligned than are reported."""
     if os.path.exists(out_gff) and os.path.getsize(out_gff) > 0:
         log(f"  {os.path.basename(out_gff)} exists, reusing", verbose)
         return
@@ -66,8 +69,10 @@ def run_miniprot(genome: str, proteins: str, out_gff: str, threads: int,
     #     recommendation for non-human genomes; the fixed 200 kb default lets alignments
     #     chain across neighbouring genes in compact genomes.
     cmd = [exe, "-I", "--gff", "--aln", "-t", str(threads),
-           f"--outn={outn}", f"--outs={MINIPROT_OUTS}", f"--outc={MINIPROT_OUTC}",
-           genome, proteins]
+           f"--outn={outn}", f"--outs={outs}", f"--outc={MINIPROT_OUTC}"]
+    if chain is not None:
+        cmd += ["-p", str(chain), "-N", str(outn)]
+    cmd += [genome, proteins]
     tmp = out_gff + ".tmp"
     with open(tmp, "w") as out:
         run_cmd(cmd, stdout=out, verbose=verbose)

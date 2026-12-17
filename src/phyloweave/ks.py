@@ -9,6 +9,7 @@ import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
+import numpy as np
 from Bio import Align
 from Bio.Align import substitution_matrices
 
@@ -17,6 +18,8 @@ from .loci import Genome
 from .util import die, which_or_die, write_atomic
 
 MIN_CODONS = 50        # pairs with fewer aligned codons give unstable Ks and are skipped
+SATURATED = 2.0        # Ks above this is saturated: not used for the peak, not drawn
+MIN_PEAK = 30          # a distribution of fewer pairs is too ragged to name its peak
 CHUNK = 400            # pairs per KaKs_Calculator call
 
 _ALIGNER = None
@@ -143,6 +146,29 @@ def pair_ks(pkl_a: str, pkl_b: str, anchors_tsv: str, out_tsv: str, tmp_dir: str
 
     return {"pairs": n, "skipped": skipped, "ks_median": q(0.5), "ks_q25": q(0.25),
             "ks_q75": q(0.75)}
+
+
+def peak(values) -> float | None:
+    """Ks at the highest point of the distribution (Gaussian kernel density, Silverman's
+    bandwidth, mirrored at zero). Older duplicates and fast genes form a long right tail that
+    pulls the median up and leaves the peak in place. None with fewer than MIN_PEAK pairs."""
+    v = np.asarray(values, dtype=float)
+    v = v[v <= SATURATED]
+    if len(v) < MIN_PEAK:
+        return None
+    q25, q75 = np.percentile(v, [25, 75])
+    width = 0.9 * min(v.std(), (q75 - q25) / 1.34) * len(v) ** -0.2
+    if width <= 0:                             # most pairs share one value
+        return round(float(np.median(v)), 5)
+    step = min(0.001, width / 5)
+    n = int(SATURATED / step) + 2
+    count = np.bincount((v / step).round().astype(int), minlength=n).astype(float)
+    count[0] *= 2                              # pairs at zero are their own mirror image
+    half = int(4 * width / step) + 1
+    kernel = np.exp(-0.5 * (np.arange(-half, half + 1) * step / width) ** 2)
+    padded = np.r_[count[half:0:-1], count, np.zeros(half)] if half < len(count) else count
+    density = np.convolve(padded, kernel, mode="valid" if half < len(count) else "same")
+    return round(float(density.argmax() * step), 5)
 
 
 def read_ks(path: str):

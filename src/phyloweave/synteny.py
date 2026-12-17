@@ -178,6 +178,11 @@ def pair_synteny(ga: Genome, gb: Genome, max_copies: int = MAX_COPIES, rank_mode
         groups = []
         for key in sorted(by_seq):
             groups.extend(_chain(by_seq[key]))
+    return _collect(groups, cand, ga, gb)
+
+
+def _collect(groups: list, cand: dict, ga: Genome, gb: Genome) -> tuple:
+    """Anchors and blocks of the chained groups."""
     anchors, blocks = [], []
     for group in groups:
         keys = [k for _, _, k in group]

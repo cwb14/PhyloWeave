@@ -18,7 +18,7 @@ from .util import (MemoryGate, available_memory, die, file_digest, log, open_may
                    path_is_gzip, read_fasta, scan_genome, wrap, write_atomic)
 
 SAFE_ID = re.compile(r"^[A-Za-z0-9_.-]+$")     # genome IDs that every program leaves unchanged
-RUN_DIRS = ("work", "genes", "synteny", "ks", "tree", "identity", "dotplots",
+RUN_DIRS = ("work", "genes", "synteny", "ks", "tree", "duplicates", "identity", "dotplots",
             "standardized")                     # made by a run
 
 MINIPROT_BYTES_PER_BP = 14   # measured peak: 12.9 bytes per genome bp (4.4-Gb genome, miniprot 0.18)
@@ -63,7 +63,7 @@ def pair_name(a: str, b: str) -> str:
 def check_inputs(cfg: Config) -> None:
     """Fail fast on bad input, before any compute."""
     if not cfg.genomes:
-        die("give at least two genomes (-g)")
+        die("give at least one genome (-g)")
     seen = {}
     for gid, path in cfg.genomes:
         if not os.path.isfile(path) or os.path.getsize(path) == 0:
@@ -103,8 +103,6 @@ def check_inputs(cfg: Config) -> None:
         twice = sorted({g for g in ids if ids.count(g) > 1})
         if twice:
             die(f"dividing the genomes gives the ID {twice[0]} twice; rename a file or a subgenome")
-    if len(final) < 2:
-        die("give at least two genomes (-g), or one genome divided with --subgenomes")
     for og in cfg.outgroup:
         if og not in [g for g, _ in final]:
             die(f"outgroup '{og}' is not one of the genome IDs: "
@@ -354,24 +352,13 @@ def _build_genome(args) -> tuple:
     return gid, sum(n for _, n in seqs), len(seqs), len(models), len(g.loci), intact
 
 
-def stage_genes(cfg: Config) -> dict:
-    """Align the proteins to every genome and collapse the alignments into gene loci."""
-    log(f"Step 1/6  genes: aligning proteins to {len(cfg.genomes)} genomes (miniprot)")
-    per = max(1, min(16, cfg.threads))
-    jobs = max(1, cfg.threads // per)
-    proteins = prepare_proteins(cfg)
-    todo, scan = [], []
-    for gid, fasta in cfg.genomes:
-        todo.append((gid, fasta, cfg.path("work", "miniprot", gid + ".gff")))
-        if not os.path.exists(_sizes(cfg, gid)):
-            scan.append((gid, fasta, _sizes(cfg, gid)))
-    if scan:                            # read every genome once: sizes, and a check of the file
-        with ProcessPoolExecutor(min(cfg.threads, len(scan))) as ex:
-            problems = [p for p in ex.map(_scan_job, scan) if p]
-        if problems:
-            die("; ".join(problems))
+def _align_proteins(cfg: Config, proteins: str, todo: list, **options) -> None:
+    """Run miniprot for every (genome ID, FASTA, output GFF), as many side by side as fit:
+    16 threads each, or more when there are few genomes."""
+    jobs = max(1, min(len(todo), cfg.threads // 16))
+    per = max(1, cfg.threads // jobs)
     bp = {}
-    for gid in cfg.ids:
+    for gid, _, _ in todo:
         with open(_sizes(cfg, gid)) as fh:
             bp[gid] = sum(int(line.split("\t")[1]) for line in fh)
 
@@ -390,13 +377,30 @@ def stage_genes(cfg: Config) -> dict:
         gid, fasta, gff = t
         held = gate.acquire(need[gid])
         try:
-            lift.run_miniprot(fasta, proteins, gff, per, verbose=cfg.verbose)
+            lift.run_miniprot(fasta, proteins, gff, per, verbose=cfg.verbose, **options)
         finally:
             gate.release(held)
         log(f"  {gid}: protein alignment done", cfg.verbose)
 
     with ThreadPoolExecutor(jobs) as ex:
         list(ex.map(run, sorted(todo, key=lambda t: -need[t[0]])))
+
+
+def stage_genes(cfg: Config) -> dict:
+    """Align the proteins to every genome and collapse the alignments into gene loci."""
+    log(f"Step 1/7  genes: aligning proteins to {len(cfg.genomes)} genome(s) (miniprot)")
+    proteins = prepare_proteins(cfg)
+    todo, scan = [], []
+    for gid, fasta in cfg.genomes:
+        todo.append((gid, fasta, cfg.path("work", "miniprot", gid + ".gff")))
+        if not os.path.exists(_sizes(cfg, gid)):
+            scan.append((gid, fasta, _sizes(cfg, gid)))
+    if scan:                            # read every genome once: sizes, and a check of the file
+        with ProcessPoolExecutor(min(cfg.threads, len(scan))) as ex:
+            problems = [p for p in ex.map(_scan_job, scan) if p]
+        if problems:
+            die("; ".join(problems))
+    _align_proteins(cfg, proteins, todo)
 
     stats_path = cfg.path("work", "genes", "stats.json")
     stats = {}
@@ -460,7 +464,7 @@ def _synteny_pair(args) -> tuple:
 
 def stage_synteny(cfg: Config) -> dict:
     pairs = cfg.pairs()
-    log(f"Step 2/6  synteny: {len(pairs)} genome pair(s)")
+    log(f"Step 2/7  synteny: {len(pairs)} genome pair(s)")
     stats_path = cfg.path("work", "synteny_stats.json")
     stats = {}
     if os.path.exists(stats_path) and not cfg.force:
@@ -496,7 +500,7 @@ def read_anchors(path: str):
 # ------------------------------------------------------------------ stage 3: orthogroups
 
 def stage_orthogroups(cfg: Config) -> dict:
-    log("Step 3/6  orthogroups: joining syntenic gene pairs across genomes")
+    log("Step 3/7  orthogroups: joining syntenic gene pairs across genomes")
     out = cfg.path("orthogroups.tsv")
 
     def all_pairs():
@@ -519,7 +523,7 @@ def _ks_pair(args) -> tuple:
 
 def stage_ks(cfg: Config) -> dict:
     pairs = cfg.pairs()
-    log(f"Step 4/6  Ks: synonymous divergence of syntenic gene pairs ({len(pairs)} genome pair(s))")
+    log(f"Step 4/7  Ks: synonymous divergence of syntenic gene pairs ({len(pairs)} genome pair(s))")
     stats_path = cfg.path("work", "ks_stats.json")
     stats = {}
     if os.path.exists(stats_path) and not cfg.force:
@@ -541,6 +545,12 @@ def stage_ks(cfg: Config) -> dict:
                 log(f"  {a} vs {b}: median Ks {st['ks_median']} from {st['pairs']:,} gene pairs",
                     cfg.verbose)
                 write_atomic(stats_path, json.dumps(stats, indent=1) + "\n")
+    for a, b in pairs:                          # tables of an older version: add the peak
+        st = stats[pair_name(a, b)]
+        if "ks_peak" not in st:
+            from .ks import peak, read_ks
+            st["ks_peak"] = peak([r[4] for r in read_ks(cfg.path("ks", pair_name(a, b) + ".ks.tsv"))])
+    write_atomic(stats_path, json.dumps(stats, indent=1) + "\n")
     return {pair_name(a, b): stats[pair_name(a, b)] for a, b in pairs}
 
 
@@ -549,7 +559,7 @@ def stage_ks(cfg: Config) -> dict:
 def stage_tree(cfg: Config) -> dict:
     import shutil
     from . import tree
-    log("Step 5/6  tree: gene trees and species tree from syntenic orthologs")
+    log("Step 5/7  tree: gene trees and species tree from syntenic orthologs")
     stats_path = cfg.path("work", "tree_stats.json")
     key = {"ids": cfg.ids, "outgroup": cfg.outgroup, "method": tree.CACHE_VERSION}
     if os.path.exists(stats_path) and not cfg.force:
@@ -602,7 +612,49 @@ def stage_identity(cfg: Config) -> dict:
     return {pair_name(a, b): stats[pair_name(a, b)] for a, b in pairs}
 
 
-# ------------------------------------------------------------------ stage 6: figures
+# ------------------------------------------------------------------ stage 6: duplicated genes
+
+def stage_duplicates(cfg: Config) -> dict:
+    """Each genome against itself: duplicated genes, their blocks and their Ks."""
+    from . import paralogs
+    log("Step 6/7  duplicated genes: each genome against itself")
+    stats_path = cfg.path("work", "duplicates_stats.json")
+    stats = {}
+    if os.path.exists(stats_path) and not cfg.force:
+        with open(stats_path) as fh:
+            old = json.load(fh)
+        if old.get("version") == paralogs.CACHE_VERSION:
+            stats = old["genomes"]
+
+    def work(gid):                      # large files, deleted once the genome is finished
+        return os.path.join(cfg.outdir, "work", "duplicates", gid)
+
+    todo = []
+    for gid, fasta in cfg.genomes:
+        if gid in stats and all(os.path.exists(cfg.path("duplicates", f"{gid}.{t}.tsv"))
+                                for t in ("genes", "pairs", "blocks")):
+            shutil.rmtree(work(gid), ignore_errors=True)
+        else:
+            os.makedirs(work(gid), exist_ok=True)
+            todo.append((gid, fasta, os.path.join(work(gid), "wide.gff")))
+    if todo:
+        _align_proteins(cfg, prepare_proteins(cfg), todo, outn=paralogs.MAX_COPIES + 1,
+                        outs=paralogs.WIDE_OUTS, chain=paralogs.WIDE_CHAIN)
+        outer = max(1, min(len(todo), cfg.threads))
+        jobs = [(gid, _genome_pkl(cfg, gid), gff, cfg.path("duplicates", gid),
+                 work(gid), max(1, cfg.threads // outer)) for gid, _, gff in todo]
+        with ProcessPoolExecutor(outer) as ex:
+            for gid, st in ex.map(paralogs.analyze, jobs):
+                stats[gid] = st
+                write_atomic(stats_path, json.dumps(
+                    {"version": paralogs.CACHE_VERSION, "genomes": stats}, indent=1) + "\n")
+                shutil.rmtree(work(gid), ignore_errors=True)
+                log(f"  {gid}: {st['syntenic']:,} genes with a syntenic copy, {st['tandem']:,} "
+                    f"tandem, {st['dispersed']:,} dispersed, {st['single']:,} single", cfg.verbose)
+    return {g: stats[g] for g in cfg.ids}
+
+
+# ------------------------------------------------------------------ stage 7: figures
 
 MAX_GENOMES_ALL_DOTPLOTS = 8   # up to 8 genomes every pair gets a dotplot (28 figures);
                                # beyond that only genomes next to each other in the tree
@@ -646,23 +698,30 @@ def _dotplot_job(args) -> None:
 
 def stage_figures(cfg: Config) -> dict:
     from . import plot
-    log("Step 6/6  figures")
+    log("Step 7/7  figures")
     run = plot.Run(cfg.outdir, cfg.ids, cfg.names)
-    if cfg.time_tree:
+    if cfg.time_tree and len(cfg.ids) > 1:
         log(f"  main figure: dated tree {cfg.time_tree}")
-    info = plot.weave(run, cfg.path("phyloweave"), chr_labels=cfg.chr_labels,
-                      time_tree=cfg.time_tree or None)
+    if len(cfg.ids) == 1:
+        if cfg.time_tree or cfg.identity:
+            log("  note: --time-tree and --identity need at least two genomes; ignored")
+        plot.circle(run, cfg.ids[0], cfg.path("phyloweave"), chr_labels=cfg.chr_labels)
+        info = {"rows": list(cfg.ids)}
+    else:
+        info = plot.weave(run, cfg.path("phyloweave"), chr_labels=cfg.chr_labels,
+                          time_tree=cfg.time_tree or None)
     order = info["rows"]
     plot.ks_figure(run, cfg.path("ks"), order)
     if len(order) <= MAX_GENOMES_ALL_DOTPLOTS:
         pairs = [(a, b) for i, a in enumerate(order) for b in order[i + 1:]]
     else:
         pairs = list(zip(order, order[1:]))
+    pairs += [(g, g) for g in order]
     jobs = [(cfg.outdir, cfg.ids, cfg.names, a, b, cfg.path("dotplots", f"{a}.vs.{b}"))
             for a, b in pairs]
     with ProcessPoolExecutor(max(1, min(cfg.threads, len(jobs)))) as ex:
         list(ex.map(_dotplot_job, jobs))
-    if cfg.identity:
+    if cfg.identity and len(order) > 1:
         plot.identity_figure(run, cfg.path("identity"), cfg.ids[0],
                              [g for g in order if g != cfg.ids[0]])
     return info
@@ -670,23 +729,29 @@ def stage_figures(cfg: Config) -> dict:
 
 # ------------------------------------------------------------------ driver
 
-def write_summary(cfg: Config, genes: dict, syn: dict, ks: dict, tr: dict, ident=None) -> None:
-    rows = ["genome\tsize_bp\tsequences\tgenes\tintact_genes\tgenes_in_tree"]
+def write_summary(cfg: Config, genes: dict, syn: dict, ks: dict, tr: dict, dup: dict,
+                  ident=None) -> None:
+    def na(v):
+        return "NA" if v is None else v
+
+    rows = ["genome\tsize_bp\tsequences\tgenes\tintact_genes\tgenes_in_tree\tgenes_compared_with_self"
+            "\tsyntenic_duplicates\ttandem_duplicates\tdispersed_duplicates\tsingle_genes\tduplicated_share"
+            "\tduplicate_ks_peak"]
     in_tree = tr.get("genes_per_genome", {})
     for g in cfg.ids:
         s = genes[g]
         rows.append(f"{g}\t{s['bp']}\t{s['sequences']}\t{s['genes']}\t{s['intact_genes']}\t"
-                    f"{in_tree.get(g, 'NA')}")
+                    f"{in_tree.get(g, 'NA')}\t{dup[g]['compared']}\t{dup[g]['syntenic']}\t{dup[g]['tandem']}\t"
+                    f"{dup[g]['dispersed']}\t{dup[g]['single']}\t{dup[g]['share']}\t"
+                    f"{na(dup[g]['ks_peak'])}")
     write_atomic(cfg.path("genomes.tsv"), "\n".join(rows) + "\n")
     rows = ["genome_a\tgenome_b\tsyntenic_gene_pairs\tblocks\tsyntenic_share_a\tsyntenic_share_b"
-            "\tks_median\tks_q25\tks_q75" + ("\tnt_identity\tnt_aligned_bp\tnt_aligned_share" if ident else "")]
+            "\tks_median\tks_q25\tks_q75\tks_peak" + ("\tnt_identity\tnt_aligned_bp\tnt_aligned_share" if ident else "")]
     for a, b in cfg.pairs():
         s, k = syn[pair_name(a, b)], ks[pair_name(a, b)]
-
-        def na(v):
-            return "NA" if v is None else v
         rows.append(f"{a}\t{b}\t{s['anchors']}\t{s['blocks']}\t{s['coverage_a']}\t"
                     f"{s['coverage_b']}\t{na(k['ks_median'])}\t{na(k['ks_q25'])}\t{na(k['ks_q75'])}"
+                    f"\t{na(k['ks_peak'])}"
                     + (f"\t{na(ident[pair_name(a, b)]['identity'])}\t"
                        f"{ident[pair_name(a, b)]['aligned_bp']}\t"
                        f"{ident[pair_name(a, b)]['aligned_share']}" if ident else ""))
@@ -705,8 +770,9 @@ def run_all(cfg: Config) -> None:
     ogs = stage_orthogroups(cfg)
     ks = stage_ks(cfg)
     tr = stage_tree(cfg)
-    ident = stage_identity(cfg) if cfg.identity else None
-    write_summary(cfg, genes, syn, ks, tr, ident)
+    dup = stage_duplicates(cfg)
+    ident = stage_identity(cfg) if cfg.identity and cfg.pairs() else None
+    write_summary(cfg, genes, syn, ks, tr, dup, ident)
     stage_chromosomes(cfg)
     stage_figures(cfg)
     for gid, s in genes.items():
@@ -714,7 +780,7 @@ def run_all(cfg: Config) -> None:
     for pair, s in syn.items():
         log(f"  {pair}: {s['anchors']:,} syntenic gene pairs, {s['blocks']} blocks, "
             f"median Ks {ks[pair]['ks_median']}", cfg.verbose)
-    for gid in cfg.ids:                       # a genome that is mostly outside every block
+    for gid in cfg.ids if len(cfg.ids) > 1 else []:     # a genome mostly outside every block
         best = max([s["coverage_a"] if a == gid else s["coverage_b"]
                     for (a, b) in cfg.pairs() if gid in (a, b)
                     for s in [syn[pair_name(a, b)]]], default=0)
