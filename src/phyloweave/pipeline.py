@@ -19,7 +19,7 @@ from .util import (MemoryGate, available_memory, die, file_digest, log, open_may
 
 SAFE_ID = re.compile(r"^[A-Za-z0-9_.-]+$")     # genome IDs that every program leaves unchanged
 RUN_DIRS = ("work", "genes", "synteny", "ks", "tree", "duplicates", "identity", "dotplots",
-            "standardized")                     # made by a run
+            "circles", "standardized")                     # made by a run
 
 MINIPROT_BYTES_PER_BP = 14   # measured peak: 12.9 bytes per genome bp (4.4-Gb genome, miniprot 0.18)
 MEMORY_SHARE = 0.8           # share of the free memory the protein alignments may plan for
@@ -690,10 +690,11 @@ def stage_chromosomes(cfg: Config) -> list:
     return rows
 
 
-def _dotplot_job(args) -> None:
+def _figure_job(args) -> None:
+    """One dotplot or circle: the name of the function in plot, the run, its arguments."""
     from . import plot
-    outdir, ids, names, a, b, stem = args
-    plot.dotplot(plot.Run(outdir, ids, names), a, b, stem)
+    draw, run, rest = args
+    getattr(plot, draw)(plot.Run(*run), *rest)
 
 
 def stage_figures(cfg: Config) -> dict:
@@ -717,10 +718,12 @@ def stage_figures(cfg: Config) -> dict:
     else:
         pairs = list(zip(order, order[1:]))
     pairs += [(g, g) for g in order]
-    jobs = [(cfg.outdir, cfg.ids, cfg.names, a, b, cfg.path("dotplots", f"{a}.vs.{b}"))
-            for a, b in pairs]
+    here = (cfg.outdir, cfg.ids, cfg.names)
+    jobs = [("dotplot", here, (a, b, cfg.path("dotplots", f"{a}.vs.{b}"))) for a, b in pairs]
+    if len(order) > 1:                          # of one genome alone it is the main figure
+        jobs += [("circle", here, (g, cfg.path("circles", g), cfg.chr_labels)) for g in order]
     with ProcessPoolExecutor(max(1, min(cfg.threads, len(jobs)))) as ex:
-        list(ex.map(_dotplot_job, jobs))
+        list(ex.map(_figure_job, jobs))
     if cfg.identity and len(order) > 1:
         plot.identity_figure(run, cfg.path("identity"), cfg.ids[0],
                              [g for g in order if g != cfg.ids[0]])

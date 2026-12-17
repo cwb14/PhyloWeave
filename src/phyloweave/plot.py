@@ -512,7 +512,8 @@ OLDER = 2               # a block at more than twice the Ks of the main round is
 def circle(run: Run, gid: str, stem: str, chr_labels: bool = True) -> None:
     """One genome against itself: chromosomes around a circle, a ribbon for every block of
     duplicated genes, in the color of the chromosome that comes first. Blocks much older than
-    the main duplication (median Ks above OLDER times its level) lie beneath in gray."""
+    the main duplication (median Ks above OLDER times its level) lie beneath in gray, unless
+    that limit is past saturation, where Ks no longer tells old from older."""
     _style()
     seqs = _drawn_seqs(run, gid, [gid])
     note = not seqs                             # nothing duplicated: the bare chromosomes
@@ -549,7 +550,8 @@ def circle(run: Run, gid: str, stem: str, chr_labels: bool = True) -> None:
             blocks[(blk, sa, sb)].append((start[sa] + ma * scale, start[sb] + mb * scale))
     table = [(int(f[0]), int(f[8]), float(f[9])) for f in run._own(gid, "blocks") if f[9] != "NA"]
     level = peak([ks for _, n, ks in table for _ in range(n)])      # each gene pair counts once
-    old = {blk for blk, _, ks in table if level and ks > OLDER * level}
+    limit = OLDER * level if level and OLDER * level <= SATURATED else math.inf
+    old = {blk for blk, _, ks in table if ks > limit}
     ribbons, n_old = [], 0
     for (blk, sa, _), pts in blocks.items():
         a, b = np.array(pts).T
@@ -576,8 +578,8 @@ def circle(run: Run, gid: str, stem: str, chr_labels: bool = True) -> None:
             ax.text(*xy(mid, 1.09), labels[x], ha="center", va="center", fontsize=6.5)
     ax.text(-1.17, 1.15, run.label(gid), ha="left", va="top", fontsize=8)
     if n_old:
-        ax.text(-1.17, -1.135, f"gray: older duplications (block median Ks > {OLDER * level:.2g})", ha="left",
-                va="top", fontsize=6)
+        ax.text(-1.17, -1.135, f"gray: older duplications (block median Ks > {limit:.2g})",
+                ha="left", va="top", fontsize=6)
     if note:
         ax.text(0, 0, "no block of duplicated genes", ha="center", va="center", fontsize=7)
     bar = _nice(0.08 * sum(size.values()))

@@ -81,7 +81,7 @@ Two genes that carry the same protein are copies. Each gene gets the first kind 
 | `<genome>.pairs.tsv` | Every syntenic pair with both positions, block, Ka and Ks |
 | `<genome>.blocks.tsv` | Every block with its two regions, gene pairs and median Ks |
 
-The median Ks of the blocks separates rounds of duplication better than single pairs do. In maize the blocks gather near 0.28 (the maize tetraploidy) and near 1.8 (older rounds), with few in between. These medians lie above the peak of the single pairs (0.17 in maize) because each block holds some fast genes; compare blocks with blocks, and use the peak for dates. In the circle drawn for a single genome, blocks above twice the Ks of the main round are gray.
+The median Ks of the blocks separates rounds of duplication better than single pairs do. In maize the blocks gather near 0.28 (the maize tetraploidy) and near 1.8 (older rounds), with few in between. These medians lie above the peak of the single pairs (0.17 in maize) because each block holds some fast genes; compare blocks with blocks, and use the peak for dates. In the circle drawn for each genome, blocks above twice the Ks of the main round are gray. If that limit is above Ks 2, as in the grasses, Ks cannot tell old blocks from older ones and all are colored.
 
 PhyloWeave does not name a duplication event or fit a number of events to the Ks distribution. It does not say from one genome whether a polyploid is an auto- or an allopolyploid: that needs relatives, and [section 5](#duplicated-genes-treeduplicated_genestsv) uses them.
 
@@ -164,7 +164,7 @@ Each step writes its results once and reuses them when the same command is run a
 | Duplicated genes: score margin | 0.7 | The usual C-score when several rounds of duplication are wanted. |
 | Duplicated genes: copies per protein | 8 | Three rounds of genome doubling. |
 | Ks peak | Ks ≤ 2, ≥ 30 pairs | Above 2 it is saturated; fewer pairs give a ragged distribution. |
-| Circle: older blocks in gray | > 2 × the main round | A drawing choice, made where the rounds lie apart in maize, *Brassica* and *Arabidopsis*. All blocks are in the table. |
+| Circle: older blocks in gray | > 2 × the main round, if that is at most Ks 2 | A drawing choice, made where the rounds lie apart in maize, *Brassica* and *Arabidopsis*. All blocks are in the table. |
 | Gene-tree model | GTR+G | One general model. Model selection per gene costs far more than it changes in a summary tree. |
 | minimap2 preset (`--identity`) | `asm20` | The most permissive assembly preset (see section 7). |
 | Genomes aligned at once | as many as fit in 80% of free memory, at 14 bytes per genome base each | miniprot keeps an index of the whole genome in memory (measured: 12.9 bytes per base on a 4.4-Gb genome). |

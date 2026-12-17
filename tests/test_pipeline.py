@@ -2,6 +2,8 @@
 import os
 import re
 
+import pytest
+
 from conftest import DECOY_GENE, GENES_PER_CHROM, INVERSION
 
 from phyloweave import newick
@@ -113,7 +115,8 @@ def test_identity_orders_pairs_like_ks(finished_run):
 def test_figures_and_summaries_exist(finished_run):
     for name in ("phyloweave.pdf", "phyloweave.png", "ks.pdf", "ks.png", "identity.pdf",
                  "genomes.tsv", "pairs.tsv", "orthogroups.tsv", "phyloweave.log",
-                 os.path.join("dotplots", "A.vs.B.png")):
+                 os.path.join("dotplots", "A.vs.B.png"), os.path.join("circles", "A.pdf"),
+                 os.path.join("circles", "O.png")):
         p = os.path.join(finished_run, name)
         assert os.path.getsize(p) > 0, name
 
@@ -594,6 +597,7 @@ def test_one_genome_gives_its_duplicated_genes(finished_run, tmp_path):
         == ("50", "2", "2")
     for name in ("phyloweave.pdf", "ks.pdf", os.path.join("dotplots", "W.vs.W.png")):
         assert os.path.getsize(out / name) > 0, name
+    assert not (out / "circles").exists()              # the circle is the main figure here
     kinds = ("syntenic_duplicates", "tandem_duplicates", "dispersed_duplicates", "single_genes")
     assert sum(int(row[k]) for k in kinds) == int(row["genes_compared_with_self"]) == len(genes)
     known = genes_at(str(out), "W")                     # the ordinary genes are all here, unmoved
@@ -626,6 +630,34 @@ def test_ks_figure_of_many_genomes_has_a_page_per_split(finished_run, tmp_path):
         plot.MAX_KS_ROWS = old
     assert len(re.findall(rb"/Type /Page\b", (run_dir / "many.pdf").read_bytes())) == 2
     assert (run_dir / "many.png").exists() and (run_dir / "many_splits.png").exists()
+
+
+@pytest.mark.parametrize("main, older, gray", [(0.3, 1.5, True), (1.5, 3.5, False)])
+def test_circle_sets_older_blocks_apart_only_below_saturation(tmp_path, monkeypatch,
+                                                              main, older, gray):
+    from phyloweave import plot
+    for d in ("work/genes", "genes", "duplicates"):
+        (tmp_path / d).mkdir(parents=True)
+    (tmp_path / "work/genes/F.sizes.tsv").write_text("c1\t100000\nc2\t100000\n")
+    bed, pairs, blocks = [], ["h"], ["h"]
+    for i in range(10):
+        ks = older if i == 9 else main + 0.01 * i
+        for k in range(5):
+            s = 10000 * i + 1000 * k
+            bed += [f"{c}\t{s}\t{s + 500}\t{c}_{i}_{k}\t0\t+" for c in ("c1", "c2")]
+            pairs.append(f"c1_{i}_{k}\tc1\t{s}\t{s + 500}\tc2_{i}_{k}\tc2\t{s}\t{s + 500}"
+                         f"\t{i + 1}\t0.9\t0.1\t{ks}")
+        blocks.append(f"{i + 1}\tc1\t{10000 * i}\t{10000 * i + 4500}\tc2\t{10000 * i}"
+                      f"\t{10000 * i + 4500}\t+\t5\t{ks}")
+    (tmp_path / "genes/F.bed").write_text("\n".join(bed) + "\n")
+    (tmp_path / "duplicates/F.genes.tsv").write_text("h\n")
+    (tmp_path / "duplicates/F.pairs.tsv").write_text("\n".join(pairs) + "\n")
+    (tmp_path / "duplicates/F.blocks.tsv").write_text("\n".join(blocks) + "\n")
+    text = []
+    monkeypatch.setattr(plot, "_save", lambda fig, stem: (
+        text.extend(t.get_text() for t in fig.axes[0].texts), plot.plt.close(fig)))
+    plot.circle(plot.Run(str(tmp_path), ["F"], {}), "F", "unused")
+    assert any(t.startswith("gray: older") for t in text) == gray
 
 
 def test_genome_in_many_pieces_is_drawn_with_its_duplicates(tmp_path):

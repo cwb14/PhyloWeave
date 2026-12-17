@@ -61,7 +61,7 @@ phyloweave -g example/genomes/*.fa.gz -p example/proteins.faa.gz -o example_out 
 
 ## Duplicated genes
 
-Every genome is also compared with itself. Given one genome, PhyloWeave draws its duplications as the main figure:
+Every genome is also compared with itself, and its duplications are drawn around a circle in `circles/`. Given one genome, that is the main figure:
 
 <img src="docs/img/maize.png" width="480" alt="Maize against itself: chromosomes around a circle, joined by ribbons where they carry the same genes in the same order">
 
@@ -104,8 +104,9 @@ Start with `phyloweave.pdf`. Every figure is saved as PDF (vector) and PNG (300 
 
 | File | What it is |
 |---|---|
-| `phyloweave.pdf` | Species tree, chromosomes to scale, synteny ribbons |
+| `phyloweave.pdf` | Species tree, chromosomes to scale, synteny ribbons between genomes |
 | `ks.pdf` | Ks between genomes and within each genome, as distributions. With more than 8 genomes, page 1 is a heatmap of all pairs and page 2 the tree with the distributions: each genome's own duplicates beside its name, and below them one row per numbered split (if a tree was built) |
+| `circles/` | Per genome: its [duplicated blocks](#duplicated-genes) joined by ribbons. With one genome, this is `phyloweave.pdf` |
 | `dotplots/` | Dotplots colored by Ks: every pair up to 8 genomes, neighbors in the figure beyond that, and each genome against itself |
 | `identity.pdf` | Nucleotide identity along chromosomes (`--identity`) |
 | `genomes.tsv` | Per genome: size, genes found, genes used for the tree, and how many are of each [kind](#duplicated-genes). The kinds add up to `genes_compared_with_self`, which is more than `genes` because diverged copies are included |
