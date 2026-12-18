@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from itertools import combinations
 
 from . import lift, newick, orthogroups, standardize
-from .loci import Genome, make_genome
+from .loci import Genome, make_genome, write_gff3
 from .synteny import pair_synteny
 from .util import (MemoryGate, available_memory, die, file_digest, log, open_maybe_gz,
                    path_is_gzip, read_fasta, scan_genome, wrap, write_atomic)
@@ -347,6 +347,7 @@ def _build_genome(args) -> tuple:
     write_atomic(base + ".genes.tsv", "\n".join(tsv) + "\n")
     write_atomic(base + ".pep.fa", "\n".join(pep) + "\n")
     write_atomic(base + ".cds.fa", "\n".join(cds) + "\n")
+    write_gff3(g, base + ".gff3")
     intact = sum(1 for loc in g.loci
                  if g.models[loc.rep].frameshifts == 0 and g.models[loc.rep].stops == 0)
     return gid, sum(n for _, n in seqs), len(seqs), len(models), len(g.loci), intact
@@ -416,6 +417,9 @@ def stage_genes(cfg: Config) -> dict:
                               "genes": nloci, "intact_genes": intact}
                 log(f"  {gid}: {nloci:,} genes from {nmod:,} protein alignments", cfg.verbose)
         write_atomic(stats_path, json.dumps(stats, indent=1) + "\n")
+    for gid in cfg.ids:                 # a run made before 1.4 has the genes but not this file
+        if not os.path.exists(cfg.path("genes", gid + ".gff3")):
+            write_gff3(Genome.load(_genome_pkl(cfg, gid)), cfg.path("genes", gid + ".gff3"))
     for gid in cfg.ids:
         if stats[gid]["genes"] == 0:
             die(f"no protein aligned to genome '{gid}'. Is the protein file from a related "
@@ -730,6 +734,19 @@ def stage_figures(cfg: Config) -> dict:
     return info
 
 
+def stage_viewer(cfg: Config) -> None:
+    """The microsynteny viewer. It is an extra: a failure here never costs a finished run."""
+    from . import view
+    try:
+        v = view.build(cfg.outdir, names=cfg.names)
+        log(f"  microsynteny.html: {v['bytes'] / 1e6:.1f} MB, to open in a browser",
+            cfg.verbose)
+    except (Exception, SystemExit) as e:
+        log(f"  warning: the microsynteny viewer could not be written "
+            f"({type(e).__name__}: {e}). Every other result is complete. To try again: "
+            f"phyloweave view {cfg.outdir}")
+
+
 # ------------------------------------------------------------------ driver
 
 def write_summary(cfg: Config, genes: dict, syn: dict, ks: dict, tr: dict, dup: dict,
@@ -778,6 +795,7 @@ def run_all(cfg: Config) -> None:
     write_summary(cfg, genes, syn, ks, tr, dup, ident)
     stage_chromosomes(cfg)
     stage_figures(cfg)
+    stage_viewer(cfg)
     for gid, s in genes.items():
         log(f"  {gid}: {s['genes']:,} genes", cfg.verbose)
     for pair, s in syn.items():
@@ -801,4 +819,6 @@ def run_all(cfg: Config) -> None:
             log("  note: " + note)
     else:
         log(f"Species tree: not built ({tr['reason']})")
-    log(f"Done. Start with {os.path.join(cfg.outdir, 'phyloweave.pdf')}")
+    viewer = os.path.join(cfg.outdir, "microsynteny.html")
+    log(f"Done. Start with {os.path.join(cfg.outdir, 'phyloweave.pdf')}"
+        + (f"; look up any gene in {viewer} (open it in a browser)" if os.path.exists(viewer) else ""))

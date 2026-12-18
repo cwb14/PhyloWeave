@@ -16,3 +16,5 @@ phyloweave -g example/genomes/*.fa.gz -p example/proteins.faa.gz -o example_out 
 ```
 
 Expected: about 225 to 235 syntenic gene pairs per genome pair, in one block, median Ks near 0.14 between *A. thaliana* and the others and near 0.07 among the other three, and the tree `(A. thaliana, (A. arenosa, (A. halleri, A. lyrata)))`.
+
+Then open `example_out/microsynteny.html` in a browser and search `AT4G18960` (*AGAMOUS*) to see the gene and its neighbors in all four genomes.

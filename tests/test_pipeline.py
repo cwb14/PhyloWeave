@@ -744,3 +744,30 @@ def test_splits_page_lines_up_with_its_tree():
     assert numbers == {"1": 0.5, "2": 1.25, "3": 2.125}
     assert [t for t in rows if t.isdigit()] == ["1", "2", "3"]
     plot.plt.close(fig)
+
+
+# ---------------------------------------------------------------- gene models as GFF3
+
+def test_run_writes_gene_gff3(finished_run):
+    from phyloweave import loci
+    for gid in "ABCDO":
+        seqs, genes = loci.read_gff3(os.path.join(finished_run, "genes", gid + ".gff3"))
+        bed = genes_at(finished_run, gid)
+        assert set(genes) == set(bed)
+        for name, (exons, proteins) in genes.items():
+            assert (exons[0][0], exons[-1][1]) == bed[name][1:3]
+            assert proteins
+        with open(os.path.join(finished_run, "work", "genes", gid + ".sizes.tsv")) as fh:
+            sizes = {f[0]: int(f[1]) for f in (line.split("\t") for line in fh)}
+        assert seqs == sizes                              # every sequence, genes or not
+
+
+def test_rerun_of_an_older_run_adds_the_gff3(finished_run, dataset, tmp_path):
+    import shutil
+    out = tmp_path / "older"
+    shutil.copytree(finished_run, out)
+    os.remove(out / "genes" / "B.gff3")                   # a run made before the file existed
+    stamp = os.path.getmtime(out / "work" / "miniprot" / "B.gff")
+    _run(dataset, out, "ABCDO", "--outgroup", "O", "--identity")
+    assert os.path.getsize(out / "genes" / "B.gff3") > 0
+    assert os.path.getmtime(out / "work" / "miniprot" / "B.gff") == stamp

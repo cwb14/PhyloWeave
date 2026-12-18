@@ -18,6 +18,9 @@ with synteny ribbons. One genome alone gives its duplicated genes.
 
 example:
   phyloweave -g genomes/*.fa -p relative_proteins.faa -o results -t 32
+
+Every run also writes microsynteny.html, a viewer for single genes and blocks; see
+phyloweave view -h to rebuild it or to add your own tracks.
 """
 
 
@@ -35,6 +38,10 @@ def read_names(path: str) -> dict:
 
 
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] == "view":              # phyloweave view OUTDIR: the microsynteny viewer
+        from . import view
+        return view.main(argv[1:])
     ap = argparse.ArgumentParser(prog="phyloweave", description=DESCRIPTION,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-g", "--genomes", nargs="+", required=True, metavar="FASTA",

@@ -16,6 +16,7 @@ Give PhyloWeave a set of genome FASTA files and the proteins of one related spec
 - **Duplicated genes** inside each genome, sorted into whole-genome, tandem and dispersed copies.
 - **A species tree** from syntenic genes, with support and gene-tree conflict for each branch.
 - **Nucleotide identity** along chromosomes (optional, `--identity`).
+- **A [microsynteny viewer](#microsynteny-viewer)**: one HTML file to look up any gene or region across all genomes and save it as a figure.
 
 Polyploids are welcome, [split into subgenomes or not](#polyploids).
 
@@ -58,6 +59,21 @@ A 1-Mb region of four *Arabidopsis* genomes ships with the repo. It runs in abou
 ```bash
 phyloweave -g example/genomes/*.fa.gz -p example/proteins.faa.gz -o example_out --outgroup Arabidopsis_thaliana --identity
 ```
+
+## Microsynteny viewer
+
+Every run also writes `microsynteny.html`. Double-click it to look at any gene or region next to its counterparts in every genome. No server, no internet, nothing to install.
+
+![The microsynteny viewer: the FLC region of Arabidopsis above its regions in three Brassica genomes, genes as arrows joined by ribbons](docs/img/microsynteny.png)
+
+*The gene* FLC *(AT5G10140) of* Arabidopsis *and its region in three* Brassica *genomes, from the run above. All five matching regions of* B. rapa *are open; the other genomes show their best match. Ribbons join syntenic genes, and the searched gene is black.*
+
+- **Find** a gene, a protein of your `-p` file (`AT5G10140`) or a region (`chr5:3,170,000-3,180,000`).
+- **Compare.** One row per genome, further copies one click away. Color genes by position, Ks or kind of duplicate. Zoom out to whole syntenic blocks.
+- **Add your own tracks.** Drop a BED or GFF3 file on the page (transposons, your own annotation, QTL intervals). Its feature names become searchable.
+- **Save the figure** as PDF, SVG or PNG (300 dpi) at journal column width. A code stored in the PDF and SVG redraws the same figure later.
+
+The Brassica file (11 genomes, 418,562 genes) is 29 MB and opens in 2 seconds. `phyloweave view results` makes the file for a run from an older version and can store tracks in it. [Viewer guide](docs/viewer.md)
 
 ## Duplicated genes
 
@@ -105,6 +121,7 @@ Start with `phyloweave.pdf`. Every figure is saved as PDF (vector) and PNG (300 
 | File | What it is |
 |---|---|
 | `phyloweave.pdf` | Species tree, chromosomes to scale, synteny ribbons between genomes |
+| `microsynteny.html` | The [microsynteny viewer](#microsynteny-viewer): open it in a browser |
 | `circles/` | Each genome's [duplicated blocks](#duplicated-genes). With one genome, this is `phyloweave.pdf` |
 | `ks.pdf` | Ks between genomes and within each genome. With more than 8 genomes: a heatmap, then the distributions beside the tree |
 | `dotplots/` | Genome against genome, and each genome against itself, colored by Ks. Beyond 8 genomes, only neighbors in the main figure are compared |
@@ -115,10 +132,10 @@ Start with `phyloweave.pdf`. Every figure is saved as PDF (vector) and PNG (300 
 | `chromosomes.tsv` | Every chromosome matched to a chromosome of the first genome, and whether it runs the same way |
 | `tree/` | Species tree (`species_tree.nwk`), branch support, gene trees and alignments |
 | `duplicates/` | Per genome: the kind and copies of every gene, its syntenic pairs with Ks, and the duplicated blocks |
-| `synteny/`, `ks/`, `genes/` | Gene pairs and blocks; Ka and Ks of every pair; gene positions, proteins and coding sequences |
+| `synteny/`, `ks/`, `genes/` | Gene pairs and blocks; Ka and Ks of every pair; gene positions, proteins and coding sequences, and the gene models as `genes/<genome>.gff3` (1-based, as GFF3 is) |
 | `standardized/` | The genomes with matching chromosome names and directions (`--standardize`) |
 
-Coordinates in all tables are 0-based, half-open, as in BED.
+Coordinates in all tables are 0-based, half-open, as in BED. The GFF3 files and the viewer count from 1.
 
 | `ks.pdf`, page 1 | `ks.pdf`, page 2 | `dotplots/` |
 |---|---|---|

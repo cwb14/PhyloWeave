@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhyloWeave microsynteny</title>
+<style>
+/*PW:STYLE*/
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>PhyloWeave microsynteny</h1>
+  <span class="tag" id="pw-version"></span>
+  <span class="grow"></span>
+  <span class="hint">drag to pan &middot; Ctrl or &#8984; + wheel to zoom &middot; click a gene to select it, double-click to search it &middot; click a fork of the tree to flip it</span>
+</header>
+<div id="pw-error" class="error" hidden></div>
+<form class="bar" id="pw-bar" autocomplete="off">
+  <label class="field"><span>Find a gene, protein or region</span>
+    <span class="row"><input type="text" id="pw-q" placeholder="AT5G10140, chr1:1-50,000" spellcheck="false"><button type="submit" class="primary" id="pw-go">Find</button></span></label>
+  <label class="field"><span>Top genome</span><select id="pw-top"></select></label>
+  <div class="field"><span>Spacing</span>
+    <div class="seg" id="pw-spacing"><button type="button" data-v="bp">To scale</button><button type="button" data-v="order">Gene order</button></div></div>
+  <label class="field"><span>Color genes by</span>
+    <select id="pw-color"><option value="pos">Order in the top row</option><option value="ks">Ks to the top row</option><option value="kind">Kind of duplicate</option></select></label>
+  <div class="field"><span>Zoom</span>
+    <div class="seg"><button type="button" id="pw-zout" aria-label="Zoom out">&minus;</button><button type="button" id="pw-zreset">Reset</button><button type="button" id="pw-zin" aria-label="Zoom in">+</button></div></div>
+  <div class="field"><span>Rows</span><button type="button" id="pw-update" title="Choose the rows again for what is now on screen in the top row">Update rows</button></div>
+  <div class="field"><span>Save the figure</span>
+    <span class="row"><select id="pw-width" aria-label="Figure width"><option value="89">89 mm</option><option value="120">120 mm</option><option value="180" selected>180 mm</option></select>
+      <span class="seg" id="pw-save"><button type="button" data-f="pdf">PDF</button><button type="button" data-f="svg">SVG</button><button type="button" data-f="png">PNG</button></span></span></div>
+</form>
+<div id="pw-msg" class="msg" hidden></div>
+<div class="main">
+  <section class="sheet" id="pw-sheet" aria-label="Figure"><div id="pw-fig"></div></section>
+  <aside class="side">
+    <section><h2>Genomes and rows</h2><div id="pw-rows"></div></section>
+    <section><h2>Selected gene</h2><div id="pw-gene"><p class="dim">Click a gene.</p></div></section>
+    <section><h2>Your tracks</h2><div id="pw-tracks"></div>
+      <button type="button" id="pw-addtrack">Add a BED or GFF3 file</button><input type="file" id="pw-file" accept=".bed,.gff,.gff3,.gz" multiple hidden>
+      <p class="dim">Or drop a file anywhere on this page.</p></section>
+    <section><h2>View code</h2>
+      <p class="dim">Paste this code back to redraw exactly this figure.</p>
+      <textarea id="pw-code" rows="3" spellcheck="false" aria-label="View code"></textarea>
+      <span class="row"><button type="button" id="pw-copy">Copy</button><button type="button" id="pw-apply">Redraw from code</button></span></section>
+  </aside>
+</div>
+<div id="pw-info" class="info" aria-live="polite"></div>
+<details class="about"><summary>About this file</summary><div id="pw-about"></div></details>
+<main id="pw-wait">
+<p>This file holds the genes and syntenic gene pairs of one PhyloWeave run. It needs JavaScript, in a
+current version of Chrome, Firefox, Safari or Edge.</p>
+<!--PW:GENOMES-->
+</main>
+<!--PW:DATA-->
+<script>
+/*PW:SCRIPT*/
+</script>
+</body>
+</html>

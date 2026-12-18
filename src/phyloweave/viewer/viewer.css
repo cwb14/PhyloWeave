@@ -1,0 +1,60 @@
+/* A quiet tool bar over one white sheet that holds the figure. The sheet stays white in light
+   and dark, because it is the figure that goes into a manuscript. */
+:root{
+  --bg:#eceff3; --panel:#ffffff; --ink:#16202b; --muted:#5a6675; --line:#d3d9e1; --accent:#0b6e75; --accent-ink:#ffffff; --warn:#8a3b12;
+  --ui:system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#11161c; --panel:#1a212a; --ink:#e6ebf1; --muted:#97a3b2; --line:#2d3743; --accent:#56c2ca; --accent-ink:#0c1418; --warn:#f0a070; color-scheme:dark; }
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--ui);font-size:14px;line-height:1.4;padding:14px 16px 30px;display:flex;flex-direction:column;gap:10px}
+[hidden]{display:none!important}
+.top{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
+h1{font-size:18px;font-weight:600;margin:0}
+h2{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:0 0 6px}
+.tag{font-family:var(--mono);font-size:11px;padding:1px 6px;border:1px solid var(--line);border-radius:3px;color:var(--muted)}
+.hint,.dim{color:var(--muted);font-size:12px}
+.dim{margin:4px 0}
+.grow{flex:1}
+.bar{display:flex;flex-wrap:wrap;gap:8px 12px;font-size:13px;align-items:end;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:9px 12px;margin:0}
+.field{display:flex;flex-direction:column;gap:3px;min-width:0}
+.field>span:first-child{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+input[type=text],select,textarea{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:5px 8px;min-width:0}
+#pw-q{width:200px;font-family:var(--mono);font-size:12px}
+textarea{width:100%;font-family:var(--mono);font-size:11px;resize:vertical}
+button{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:5px 10px;cursor:pointer}
+button:hover{border-color:var(--accent)}
+button:disabled{opacity:.45;cursor:default}
+button[aria-pressed=true],button.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+button.small{padding:0 6px;font-size:12px;line-height:20px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.seg button{border:0;border-right:1px solid var(--line);border-radius:0}
+.seg button:last-child{border-right:0}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.msg,.error{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:4px;padding:7px 12px;display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
+.error{border-left-color:var(--warn);color:var(--warn)}
+.main{display:flex;gap:12px;align-items:flex-start}
+.sheet{flex:1;min-width:0;background:#fff;border:1px solid var(--line);border-radius:6px;padding:8px;overflow-x:auto}
+#pw-fig svg{display:block;width:100%;min-width:640px;height:auto;cursor:grab;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+#pw-fig svg.drag{cursor:grabbing}
+#pw-fig [data-id],#pw-fig [data-node]{cursor:pointer}
+.side{width:310px;flex:none;display:flex;flex-direction:column;gap:10px}
+.side section{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:9px 11px}
+.genome{display:flex;align-items:center;gap:6px;margin-top:5px}
+.genome label{flex:1;min-width:0;font-style:italic;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rowline{display:flex;align-items:center;gap:3px;margin:2px 0 2px 21px;font-family:var(--mono);font-size:10.5px;color:var(--muted)}
+.rowline span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.trackline{display:flex;align-items:center;gap:6px;margin:3px 0}
+.trackline input[type=text]{flex:1;min-width:0;padding:2px 6px;font-size:13px}
+input[type=color]{width:26px;height:22px;padding:0;border:1px solid var(--line);border-radius:3px;background:none}
+.info{font-family:var(--mono);font-size:12px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:7px 12px;min-height:34px;display:flex;flex-wrap:wrap;gap:3px 16px;align-items:center}
+.info b{font-weight:600;color:var(--accent)}
+.about{color:var(--muted);font-size:12px}
+.about ul{margin:6px 0;padding-left:18px}
+body.drop .sheet{outline:3px dashed var(--accent);outline-offset:-3px}
+@media (max-width: 900px){ .main{flex-direction:column} .side{width:100%} }
+@media (prefers-reduced-motion: reduce){*{transition:none!important}}

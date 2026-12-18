@@ -600,3 +600,49 @@ def test_tree_file_reads_newick_and_iqtree_nexus(tmp_path):
     t = newick.read_file(str(nwk))
     assert sorted(newick.ages(t).values(), key=lambda v: v[0]) == [(0.0, None, None)] * 3 + [
         (1.0, None, None), (3.0, None, None)]
+
+
+# ---------------------------------------------------------------- gene models as GFF3
+
+def _model(seq, exons, strand, protein, score):
+    return lift.Model(seq=seq, start=exons[0][0], end=exons[-1][1], strand=strand,
+                      protein=protein, plen=10, pstart=0, pend=10, score=score, identity=1.0,
+                      frameshifts=0, stops=0, rank=1, exons=exons, cds="ATG", ref=b"M")
+
+
+def test_gene_gff3_is_one_based_closed_and_round_trips(tmp_path):
+    # BED-style (0-based, half-open) exons 10-20 and 30-45 are bases 11-20 and 31-45 in GFF3
+    exons = ((10, 20), (30, 45))
+    g = loci.make_genome("G", [("chr1", 5000), ("chr2", 300)],
+                         [_model("chr1", exons, "-", "P1", 90), _model("chr1", exons, "-", "P2", 80)])
+    path = str(tmp_path / "G.gff3")
+    loci.write_gff3(g, path)
+    text = open(path).read()
+    assert text.startswith("##gff-version 3\n")
+    assert "##sequence-region chr1 1 5000\n" in text and "##sequence-region chr2 1 300\n" in text
+    rows = [line.split("\t") for line in text.splitlines() if not line.startswith("#")]
+    assert [(r[2], r[3], r[4], r[6]) for r in rows] == [
+        ("gene", "11", "45", "-"), ("mRNA", "11", "45", "-"),
+        ("CDS", "31", "45", "-"), ("CDS", "11", "20", "-")]       # a '-' gene is read from its right end
+    assert rows[0][8] == "ID=G_g000001;proteins=P1,P2"
+    assert rows[1][8] == "ID=G_g000001.1;Parent=G_g000001"
+    assert [r[7] for r in rows[2:]] == ["0", "0"]                 # 15 bases, then phase 0 again
+    assert all(r[8].endswith("Parent=G_g000001.1") for r in rows[2:])
+    seqs, genes = loci.read_gff3(path)
+    assert seqs == {"chr1": 5000, "chr2": 300}
+    assert genes == {"G_g000001": (exons, ["P1", "P2"])}
+
+
+def test_gene_gff3_escapes_protein_names_and_gives_the_reading_phase(tmp_path):
+    # GFF3 reserves ; = & , and % in its last column: such characters are written as %XX
+    exons = ((10, 20), (30, 46))
+    names = ["sp|P1;x=1", "a,b", "50%&more"]
+    g = loci.make_genome("G", [("chr1", 5000)],
+                         [_model("chr1", exons, "+", p, 90 - k) for k, p in enumerate(names)])
+    path = str(tmp_path / "G.gff3")
+    loci.write_gff3(g, path)
+    rows = [line.split("\t") for line in open(path).read().splitlines() if not line.startswith("#")]
+    assert rows[0][8] == "ID=G_g000001;proteins=sp|P1%3Bx%3D1,a%2Cb,50%25%26more"
+    # 10 coding bases come first, so the next part starts 2 bases before a codon begins
+    assert [(r[3], r[4], r[7]) for r in rows[2:]] == [("11", "20", "0"), ("31", "46", "2")]
+    assert loci.read_gff3(path)[1] == {"G_g000001": (exons, names)}

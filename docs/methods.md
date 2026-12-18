@@ -103,6 +103,26 @@ The first genome you list is the reference. Every sequence of every other genome
 
 Standardizing is meant for genomes whose chromosomes correspond one-to-one to the reference, such as accessions of a species or close relatives. Between rearranged genomes every chromosome still gets its best match, and `match_share` says how good it is. A reversed chromosome has new coordinates (position p becomes length − 1 − p, counting from 0), so an existing annotation no longer fits it.
 
+## 9. Microsynteny viewer (`microsynteny.html`)
+
+`microsynteny.html` is written at the end of every run, and by `phyloweave view OUTDIR` for any finished run. It holds, compressed, the position, strand, kind and proteins of every gene, the coding exons (from `genes/<genome>.gff3`), every syntenic gene pair between genomes and within each genome with its Ks and block, and the tree. It holds no sequence. The page draws from these tables only, so what it shows is what the tables say. [How to use it](viewer.md)
+
+`genes/<genome>.gff3` (new in 1.4) gives each gene as `gene`, `mRNA` and `CDS` lines, 1-based and inclusive as GFF3 requires. The `proteins` attribute lists the proteins that found the gene, best first. For a run made before 1.4, `phyloweave view` takes the gene models from the run's `work/` folder; if that is gone, genes are drawn without exons.
+
+**The window.** A searched gene opens with 20 genes on each side. A typed region opens as typed and is marked; with fewer than 41 genes it is widened to 41, so the coordinates of one gene behave like its name.
+
+**Rows.** For every gene in the window, the page looks up its syntenic partners in each genome. Partners on one sequence that lie within 20 genes of each other form a region (the chaining distance of section 2), and a region with at least 4 genes that match the window (the block size of section 2) becomes a row. A second kind of row comes from within the other genome: regions that hold syntenic duplicates of a row's genes (section 6) but that PhyloWeave did not pair with the top genome directly, as for an older duplication. Rows of a genome are ordered by the number of matching genes, and the first is shown. A row is turned when the order of its genes runs against the top row (negative covariance of gene ranks). Rows stay as chosen while panning and zooming; **Update rows** chooses them again.
+
+**Which top-row gene a gene goes with.** Its syntenic partner among the top row's genes on screen; with several, the nearest to the middle. Without one, the partner of one of its own syntenic duplicates. This sets the gene's color (the color ramp runs over the stretch of the top row on screen, so it is rescaled by panning and zooming), and two genes in neighboring rows that go with the same top-row gene are joined by a faint ribbon. Strong ribbons are gene pairs straight from `synteny/` (two genomes) or `duplicates/` (one genome).
+
+**Zoomed out.** A row with more than 60 genes, most of them narrower than 1.4 pt, is drawn as ticks, one per gene. Between two rows of which one is in ticks, the gene pairs of one block (`block` in the tables) are drawn as one band; pairs outside blocks are joined while they stay within 20 genes in both rows. Both thresholds are drawing choices. A track with more than 300 features narrower than 0.5 pt on screen is drawn the same way: those features become thin marks, one per feature, with marks on the same spot drawn once.
+
+**Tracks** are read in the browser. BED is taken as 0-based, half-open and GFF3 as 1-based, inclusive. A BED color of `0` or `0,0,0` is read as no color, since that is what tools write when none was set.
+
+**View code.** The code holds the rows that are drawn, the settings and a mark of the run (its genome names and gene counts). A code made with another run is refused, and every part of a code is checked before it is used, since a code can arrive in a link.
+
+**Figures.** PDF, SVG and PNG are made from one list of shapes, so they agree with each other and with the screen. The PDF uses the standard Helvetica faces, and Symbol for Greek letters, and embeds no font; a character these faces lack is written as `?` and reported on the page. Text is measured with Helvetica's published character widths, which Arial shares.
+
 ## Dating the tree
 
 PhyloWeave reports divergence in substitutions, not in years. Years need one number the genomes do not hold: a substitution rate, or the known age of at least one split. With either, there are two routes.
@@ -171,6 +191,10 @@ Each step writes its results once and reuses them when the same command is run a
 | Figures: sequences drawn | ≥ 1% of a genome's syntenic genes, at most 40 | Keeps unplaced scaffolds out of the picture. All sequences stay in the tables. |
 | `--standardize`: sequences renamed | ≥ 1% of a genome's syntenic genes | The same rule: a chromosome, not a stray scaffold. |
 | `--standardize`: reversed | > 50% of syntenic bases run the other way | Majority rule. |
+| Viewer: genes beside a searched gene | 20 on each side | The chaining distance: far enough to see the block the gene sits in. |
+| Viewer: a region becomes a row | partners within 20 genes, ≥ 4 matching genes | The chaining distance and block size above. |
+| Viewer: ticks and bands | > 60 genes in a row, most under 1.4 pt wide | A drawing choice: below that width an arrow no longer shows its direction. |
+| Viewer: track features as marks | > 300 features under 0.5 pt wide | A drawing choice: below that width a feature is thinner than the thinnest line that prints. |
 
 ## Checks and run times
 
@@ -187,6 +211,7 @@ Each step writes its results once and reuses them when the same command is run a
 | Duplicated genes: 9 Brassica genomes and subgenomes, and radish | All peak at Ks 0.31 to 0.33: one shared event, older than the splits among them (0.16 at most) and younger than their split from Arabidopsis (0.39) |
 | `--subgenomes`: *B. napus* divided by a table, against its A and C subgenomes given as two files | Identical genes, gene pairs, orthogroups, Ks and tree |
 | Ks: against ParaAT + KaKs_Calculator on 6 Arabidopsis pairs | Medians agree within 0.001 |
+| Viewer: *FLC* region of the 11 Brassica genomes, every copy open (52 rows), against the run's tables | The 1,221 genes and 143 direct ribbons drawn are exactly the genes and gene pairs in the tables |
 
 | Run | Threads | Time |
 |---|---|---|
@@ -208,6 +233,7 @@ Memory is set by the protein alignment: about 13 GB per Gb of genome, for each g
 - **Genes are not an annotation.** The gene models are protein alignments: no UTRs, no alternative isoforms, no genes absent from the protein set.
 - **Fragmented assemblies.** Blocks cannot span contig breaks, and a contig with fewer than four syntenic genes carries no block.
 - **Deep divergence.** Ks above about 2 is saturated, and fourfold sites saturate in the same range, so long branches are underestimated.
+- **The viewer shows PhyloWeave's tables.** It does not read genomes, read alignments or signal tracks, and it draws no sequence identity between genes.
 - **Scale tested.** Up to 11 genomes in one run, and genomes up to 8.6 Gb, on Linux. Every pair of genomes is compared, so the work grows with the square of the number of genomes.
 
 ## Not included
