@@ -2,7 +2,7 @@
 import { Run } from "./run.mjs";
 import { CODE } from "./run.mjs";
 import { figure, newView, KIND_NAME } from "./figure.mjs";
-import { findRows } from "./regions.mjs";
+import { follow } from "./regions.mjs";
 import { anchors } from "./regions.mjs";
 import { toSVG } from "./svg.mjs";
 import { formatRegion, formatSpan } from "./coords.mjs";
@@ -112,11 +112,11 @@ async function setTop(id) {
   if (!v || id === v.top.genome) return;
   const again = state.query ? run.find(state.query, id) : null;
   if (again && again.genome === id) { await go(state.query, id); return; }
-  const top = v.rows[0], row = v.rows.find(r => r.genome === id && r !== top);
+  const top = { ...v.rows[0], ...v.at }, row = v.rows.find(r => r.genome === id && r.via !== "top");
   let best = -1;
   if (row) {
     const of = await anchors(run, top, row), code = v.focal ? run.byName.get(v.focal) : undefined;
-    const aim = code !== undefined && Math.floor(code / CODE) === run.genome(top.genome).k ? code % CODE : (top.i0 + top.i1) / 2;
+    const aim = code !== undefined && Math.floor(code / CODE) === run.genome(top.genome).k && code % CODE >= top.i0 && code % CODE <= top.i1 ? code % CODE : (top.i0 + top.i1) / 2;
     let gap = Infinity;
     for (let i = row.i0; i <= row.i1; i++) {
       const a = of(i);
@@ -170,7 +170,7 @@ function rowsPanel() {
   if (!v.rows.length) return;
   const top = v.rows[0], shown = fig.groups.map(g => g.genome);
   const order = [...shown, ...run.genomes.map(g => g.id).filter(id => !shown.includes(id))];
-  const act = fn => async () => { fn(); await draw(); };
+  const act = fn => async () => { fn(); await draw(); }, place = id => { v.placed = [...new Set([...v.placed, id])]; };
   for (const id of order) {
     const g = run.genome(id), grp = fig.groups.find(x => x.genome === id), isTop = id === top.genome;
     const mine = v.rows.map((r, k) => [r, k]).filter(([r]) => r.genome === id), box_id = "pw-g-" + id;
@@ -191,12 +191,12 @@ function rowsPanel() {
       const where = shown && shown.i1 < shown.i0 ? r.seq : `${r.seq} ${formatSpan(c.start[s.i0], c.end[s.i1])}`;
       const line = el("div", { class: "rowline" }, el("span", { title: where }, where));
       const btn = (label, title, fn, off = false) => line.append(el("button", { type: "button", class: "small", title, disabled: off, on: { click: act(fn) } }, label));
-      btn("\u21c4", "Turn this row around", () => { r.dir = -r.dir; });
+      btn("\u21c4", "Turn this row around", () => { r.dir = -r.dir; r.turned = !r.turned; });
       if (visible.length > 1 && r.via !== "top") {
-        btn("\u2191", "Move this row up", () => { const j = visible[n - 1][1]; [v.rows[j], v.rows[k]] = [v.rows[k], v.rows[j]]; }, n === 0 || visible[n - 1][0].via === "top");
-        btn("\u2193", "Move this row down", () => { const j = visible[n + 1][1]; [v.rows[j], v.rows[k]] = [v.rows[k], v.rows[j]]; }, n === visible.length - 1);
+        btn("\u2191", "Move this row up", () => { const j = visible[n - 1][1]; [v.rows[j], v.rows[k]] = [v.rows[k], v.rows[j]]; place(id); }, n === 0 || visible[n - 1][0].via === "top");
+        btn("\u2193", "Move this row down", () => { const j = visible[n + 1][1]; [v.rows[j], v.rows[k]] = [v.rows[k], v.rows[j]]; place(id); }, n === visible.length - 1);
       }
-      if (r.via !== "top") btn("\u00d7", "Take this row out of the figure", () => { v.rows.splice(k, 1); });
+      if (r.via !== "top") btn("\u00d7", "Take this row out of the figure", () => { v.rows.splice(k, 1); v.out = [...v.out, { genome: r.genome, seq: r.seq, i0: r.i0, i1: r.i1 }]; });
       box.append(line);
     });
   }
@@ -375,7 +375,7 @@ function wire() {
     if (!drag) return;
     const moved = drag.moved;
     drag = null;
-    if (moved) { await draw(); return; }
+    if (moved) { await settle(); return; }
     const gene = e.target.closest?.("[data-id]"), node = e.target.closest?.("[data-node]");
     if (gene) {
       // a second click right after the first is the end of a double-click: by then the rows have
@@ -420,23 +420,37 @@ const pick = node => {
 async function select(node) {
   const sel = pick(node), v = state.view, top = v.rows[0];
   state.selected = sel;
-  if (sel.t != null) v.focal = state.run.gene(top.genome, sel.t).name;   // rows line up on this gene's copies
+  if (sel.t != null) { v.pan = state.fig.panFor(sel.t); v.focal = state.run.gene(top.genome, sel.t).name; }   // rows line up on this gene's copies
   await draw();
 }
 
 function zoom(factor) {
   const v = state.view;
-  v.zoom = Math.min(400, Math.max(0.005, v.zoom * factor));
+  const next = Math.min(400, Math.max(0.005, v.zoom * factor));
+  if (!state.fig.focalShown) v.pan = state.fig.panAt(next);       // zoom where the page is, not at a gene off the page
+  v.zoom = next;
   draw();
 }
 
-// Choose the rows again for the part of the top row that is on screen.
+// After the page has moved along the top row: choose the other rows for what it shows now.
+async function settle() {
+  const v = state.view;
+  await draw(true);
+  if (v.rows.length) {
+    const next = await follow(state.run, v, v.zoom === 1 && v.pan === 0 ? null : state.fig.rows[0]);
+    if (state.view !== v) return;                        // another search was made meanwhile
+    Object.assign(v, next);
+  }
+  await draw();
+}
+
+// Start afresh from the part of the top row that is on screen: its scale, and every matching row.
 async function updateRows() {
   const v = state.view, run = state.run, top = state.fig.rows[0];
   if (!top || top.i1 < top.i0) return;
-  const c = run.genome(top.genome).cols;
-  const rows = await findRows(run, { genome: top.genome, seq: top.seq, i0: top.i0, i1: top.i1 });
-  state.view = { ...v, rows, zoom: 1, pan: 0, top: { genome: top.genome, seq: top.seq, start: c.start[top.i0], end: c.end[top.i1] } };
+  const c = run.genome(top.genome).cols, own = { ...v.rows[0], i0: top.i0, i1: top.i1, matched: top.i1 - top.i0 + 1 };
+  const next = await follow(run, { rows: [own] }, top);
+  state.view = { ...v, ...next, placed: [], zoom: 1, pan: 0, top: { genome: top.genome, seq: top.seq, start: c.start[top.i0], end: c.end[top.i1] } };
   await draw();
 }
 
@@ -462,12 +476,12 @@ async function start() {
   byId("pw-bar").addEventListener("submit", e => { e.preventDefault(); go(byId("pw-q").value); });
   byId("pw-top").addEventListener("change", () => setTop(byId("pw-top").value));
   for (const b of byId("pw-spacing").querySelectorAll("button"))
-    b.addEventListener("click", () => { state.view.spacing = b.dataset.v; state.view.pan = 0; sync(); draw(); });
+    b.addEventListener("click", () => { state.view.spacing = b.dataset.v; state.view.pan = 0; sync(); settle(); });
   byId("pw-color").addEventListener("change", e => { state.view.color = e.target.value; draw(); });
   byId("pw-width").addEventListener("change", e => { state.view.widthMm = +e.target.value; draw(); });
   byId("pw-zin").addEventListener("click", () => zoom(1.6));
   byId("pw-zout").addEventListener("click", () => zoom(1 / 1.6));
-  byId("pw-zreset").addEventListener("click", () => { state.view.zoom = 1; state.view.pan = 0; draw(); });
+  byId("pw-zreset").addEventListener("click", () => { state.view.zoom = 1; state.view.pan = 0; settle(); });
   byId("pw-update").addEventListener("click", updateRows);
   for (const b of byId("pw-save").querySelectorAll("button")) b.addEventListener("click", () => save(b.dataset.f));
   byId("pw-apply").addEventListener("click", () => applyCode(byId("pw-code").value));

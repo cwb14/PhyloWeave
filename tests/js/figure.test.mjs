@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { makeRun, packRun, range } from "./helpers.mjs";
 import { figure, newView, GRAY, INK, KIND } from "../../src/phyloweave/viewer/figure.mjs";
+import { follow } from "../../src/phyloweave/viewer/regions.mjs";
 import { toSVG } from "../../src/phyloweave/viewer/svg.mjs";
 import { parseNewick, prune, tipOrder } from "../../src/phyloweave/viewer/tree.mjs";
 import { textWidth } from "../../src/phyloweave/viewer/metrics.mjs";
@@ -246,8 +247,8 @@ test("zoomed out to whole blocks: every gene is a tick and each block is one ban
   const fig = await figure(view, run), items = fig.items.flatMap(it => it.t === "clip" ? it.items : [it]);
   assert.ok(items.length < 5000, `${items.length} items`);
   const ticks = items.filter(it => it.ticks);
-  // no gene is left out: all of A and C, and B's 2,050 matched genes plus the 25 next to them that fit on the page
-  assert.equal(ticks.reduce((n, it) => n + it.n, 0), 2100 + 2075 + 2100);
+  // no gene is left out: two of B's three blocks lie where they do in A, so B lines up with A end to end
+  assert.equal(ticks.reduce((n, it) => n + it.n, 0), 3 * 2100);
   assert.equal(items.filter(it => it.gene && !it.part).length, 0);
   assert.equal(items.filter(it => it.ribbon).length, 0);
   const ab = items.filter(it => it.band && it.rows === "0-1"), bc = items.filter(it => it.band && it.rows === "1-2");
@@ -420,4 +421,43 @@ test("genes that overlap are drawn on separate lines, the selected gene on the r
   const reach = flat(under).filter(it => it.stem);
   assert.equal(reach.length, 2);                             // to A_3 and A_6, the two genes off the row's line
   close(Math.max(...reach.map(it => it.y1)), topOf(genes(under).find(it => it.gene === "A:6")) - 0.8);
+});
+
+test("a row lines up on one of its matches, so it never opens on an empty stretch", async () => {
+  // B has the two halves of A's region 400 kb apart, with no gene in between
+  const far = range(0, 60).map(k => ({ start: 1000 * (k + 1) + (k < 28 ? 0 : 400000), end: 1000 * (k + 1) + 600 + (k < 28 ? 0 : 400000) }));
+  const run = await makeRun({ genomes: { A: { chr1: 60 }, B: { chr1: far } }, pairs: { "A.vs.B": line(0, 0, 60).filter(p => p[0] < 29 || p[0] > 31) } });
+  const c = run.genome("A").cols, view = await newView(run, { kind: "region", genome: "A", seq: "chr1", start: c.start[10], end: c.end[50] });
+  const fig = await figure(view, run), at = id => genes(fig).find(g => g.gene === id);
+  assert.ok(fig.rows[1].i1 - fig.rows[1].i0 > 10);
+  const mid = g => (g.x0 + g.x1) / 2;
+  close(mid(at("B:28")), mid(at("A:28")), 0.02);                      // half of the matches lie here, right under their partners
+});
+
+test("a gene in the middle that moved to the far end does not pull its row off the page", async () => {
+  // genes 195-205 of A sit at the start of B's chromosome; the others keep their order
+  const at = range(0, 400).map(k => k >= 195 && k <= 205 ? k - 195 : k < 195 ? k + 11 : k);
+  const run = await makeRun({ genomes: { A: { chr1: 400 }, B: { chr1: 400 } }, pairs: { "A.vs.B": at.map((b, a) => [a, b, 0.4, 1]) } });
+  const fig = await figure(await newView(run, run.find("chr1:1-402,000", "A")), run);
+  assert.ok(fig.rows[1].i1 - fig.rows[1].i0 + 1 > 385, `${fig.rows[1].i1 - fig.rows[1].i0 + 1} genes of B on the page`);
+});
+
+test("after a drag the rows line up with what the top row shows, and the top row stays where it was dropped", async () => {
+  const run = await makeRun({ genomes: { A: { chr1: 300 }, B: { chr1: 150, chr2: 400 } },
+                              pairs: { "A.vs.B": [...line(0, 0, 150), ...line(150, 350, 150)] } });
+  for (const spacing of ["bp", "order"]) {
+    const view = { ...await newView(run, run.find("A_50", "A")), spacing, pan: -4.6 };
+    const before = await figure(view, run), next = { ...view, ...await follow(run, view, before.rows[0]) }, after = await figure(next, run);
+    assert.ok(!genes(before).some(g => g.gene.startsWith("B:") && g.grp != null), "the case this test is about");
+    const top = f => genes(f).filter(g => g.gene.startsWith("A:")).map(g => [g.gene, g.x0, g.x1]);
+    assert.deepEqual(top(after), top(before));
+    const b = genes(after).filter(g => g.gene.startsWith("B:"));
+    assert.ok(b.length > 35 && b.every(g => g.grp != null), spacing);
+    for (const g of b) { const a = genes(after).find(x => x.gene === "A:" + g.grp); if (a) close(a.x0, g.x0, 0.02); }
+  }
+});
+
+test("the key says what a gray gene is", async () => {
+  const run = await three(), fig = await figure(await open(run, "A_30"), run);
+  assert.ok(texts(fig, "key").some(t => t.s === "no partner in the top row"));
 });

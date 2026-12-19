@@ -56,6 +56,20 @@ test("the view code holds only the rows that are drawn; the other copies are fou
   assert.deepEqual((await complete(decode(encode(cut)), run)).rows, cut.rows);
 });
 
+test("the view code keeps where the figure was dragged to and what was done to its rows by hand", async () => {
+  const { run, view } = await scene();
+  assert.equal(JSON.parse(Buffer.from(encode(view).slice(4), "base64url")).length, 18);    // nothing more to say: the code stays short
+  const rows = view.rows.map(r => r.genome === "B" ? { ...r, dir: -r.dir, turned: true } : r).filter(r => r.genome !== "C");
+  const mine = { ...view, rows, pan: -0.3, at: { i0: 12, i1: 52 }, out: [{ genome: "C", seq: "chr1", i0: 15, i1: 30 }], placed: ["B"] };
+  const back = decode(encode(mine));
+  assert.ok(belongs(back, run));
+  for (const key of ["rows", "at", "out", "placed", "pan"]) assert.deepEqual(back[key], mine[key], key);
+  assert.deepEqual((await complete(back, run)).rows, mine.rows);
+  assert.equal(belongs({ ...back, at: { i0: 12, i1: 400 } }, run), false);                  // beyond the genes of that sequence
+  assert.equal(decode(encode({ ...mine, at: { i0: "1", i1: 2 } })), null);
+  assert.equal(decode(encode({ ...mine, out: [{ genome: "C", seq: "chr1", i0: -3, i1: 2 }] })), null);
+});
+
 test("a view code cannot carry markup or a crash: colors are #rrggbb, every part is checked, and it names its run", async () => {
   const { run, view } = await scene();
   const evil = '#000"/><image href="x" onerror="alert(1)"/><path d="';

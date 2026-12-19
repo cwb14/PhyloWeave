@@ -3,7 +3,7 @@
 import { textWidth } from "./metrics.mjs";
 import { parseNewick, prune, arrange, tips } from "./tree.mjs";
 import { findRows, anchors, ribbons } from "./regions.mjs";
-import { LINK } from "./regions.mjs";
+import { LINK, GENES } from "./regions.mjs";
 import { formatSpan } from "./coords.mjs";
 import { formatRegion } from "./coords.mjs";
 import { CODE } from "./run.mjs";
@@ -15,7 +15,6 @@ export const VIRIDIS = ["#440154", "#3b528b", "#21918c", "#5ec962", "#fde725"];
 export const KIND = { s: "#0072B2", t: "#D55E00", d: "#E69F00", 1: GRAY, "?": GRAY };
 export const KIND_NAME = { s: "syntenic duplicate", t: "tandem duplicate", d: "dispersed duplicate", 1: "single copy", "?": "kind not known" };
 export const WIDTHS_MM = [89, 120, 180];
-export const NEIGHBORS = 20;                 // genes shown each side of a searched gene
 
 const PT = 72 / 25.4;
 const H = 6, PITCH = 22, GROUP_GAP = 4, TOP_PAD = 18, M = 4, TREE_W = 30;
@@ -38,14 +37,14 @@ export function ramp(stops, t) {
 
 // The view for what Find returned: the window, its rows, and the settings carried over.
 export async function newView(run, hit, old = {}) {
-  const w = run.window(hit.genome, hit.seq, hit.start, hit.end, 2 * NEIGHBORS + 1);
+  const w = run.window(hit.genome, hit.seq, hit.start, hit.end, GENES);
   const rows = w.i1 >= w.i0 ? await findRows(run, { genome: hit.genome, seq: hit.seq, i0: w.i0, i1: w.i1 }) : [];
   return {
     top: { genome: hit.genome, seq: hit.seq, start: hit.start, end: hit.end },
     mark: hit.kind === "gene" ? null : { start: hit.start, end: hit.end },
     focal: hit.gene != null ? run.gene(hit.genome, hit.gene).name : null,
     // a run of one genome is about its duplicated regions, so they start open
-    rows, open: run.genomes.length === 1 ? { [hit.genome]: true } : {}, hidden: old.hidden ?? [], swaps: old.swaps ?? [],
+    rows, at: null, out: [], placed: [], open: run.genomes.length === 1 ? { [hit.genome]: true } : {}, hidden: old.hidden ?? [], swaps: old.swaps ?? [],
     spacing: old.spacing ?? "bp", color: old.color ?? "pos", zoom: 1, pan: 0,
     widthMm: old.widthMm ?? 180, labels: old.labels ?? {}, tracks: old.tracks ?? {},
     message: w.message ?? null, run: run.stamp,
@@ -104,16 +103,27 @@ export async function figure(view, run) {
   const LX = M + (tree ? TREE_W + 5 : 3), X0 = LX + LW + 5, X1 = W - M, WT = X1 - X0, CX = X0 + WT / 2;
   fig.track = { x0: X0, x1: X1 };
 
-  // ---- one scale for all rows; rows line up on the selected gene where they have a copy of it
+  // ---- one scale for all rows
   const bp = view.spacing !== "order";
   const ppb = WT / Math.max(1, tc.end[top.i1] - tc.start[top.i0]), slot = WT / (top.i1 - top.i0 + 1);
   const topC = (tc.start[top.i0] + tc.end[top.i1]) / 2, topK = (top.i0 + top.i1) / 2;
   let focal = null;
   const code = view.focal ? run.byName.get(view.focal) : undefined;
   if (code !== undefined && Math.floor(code / CODE) === tg.k && tg.seqs[tc.seq[code % CODE]][0] === top.seq) focal = code % CODE;
-  const fx = focal == null ? CX : bp ? CX + ((tc.start[focal] + tc.end[focal]) / 2 - topC) * ppb : CX + (focal - topK) * slot;
+  // where a gene of the top row lies before zoom and pan
+  const topX = t => CX + top.dir * (bp ? ((tc.start[t] + tc.end[t]) / 2 - topC) * ppb : (t - topK) * slot);
+  const fx = focal == null ? CX : topX(focal);
   const Z = view.zoom, shift = view.pan * WT;
   const place = x => fx + shift + Z * (x - fx), unplace = x => (x - fx - shift) / Z + fx;
+
+  // the genes of the top row that the other rows line up with: the searched window, or after a
+  // drag the stretch on screen
+  const at = view.at ?? top, aim = focal != null && focal >= at.i0 && focal <= at.i1 ? focal : null;
+  // the pan that leaves the top row where it is when gene t becomes the selected one, and the pan
+  // that leaves the middle of the page where it is at another zoom
+  fig.panFor = t => (place(topX(t)) - topX(t)) / WT;
+  fig.panAt = zoom => (CX - fx - zoom / Z * (CX - fx - shift)) / WT;
+  fig.focalShown = focal != null && place(fx) >= X0 && place(fx) <= X1;
 
   // ---- geometry of every row
   const drawn = [];
@@ -127,14 +137,23 @@ export async function figure(view, run) {
     for (const row of grp.shown) {
       // a gene's gene "in the top row" is one the top row shows: the searched window, and
       // whatever more of the chromosome is on screen after panning or zooming out
-      shownTop = drawn.length ? { ...top, i0: Math.min(top.i0, drawn[0].i0), i1: Math.max(top.i1, drawn[0].i1) } : top;
+      shownTop = drawn.length ? { ...top, i0: Math.min(at.i0, drawn[0].i0), i1: Math.max(at.i1, drawn[0].i1) } : top;
       const g = grp.g, c = g.cols, of = await anchors(run, shownTop, row);
       let ax = CX, cbp = topC, ck = topK;
       if (row.via !== "top") {
-        let hit = -1;
-        if (focal != null) for (let i = row.i0; i <= row.i1 && hit < 0; i++) { const a = of(i); if (a && a.t === focal) hit = i; }
-        if (hit >= 0) { ax = fx; cbp = (c.start[hit] + c.end[hit]) / 2; ck = hit; }
-        else { cbp = (c.start[row.i0] + c.end[row.i1]) / 2; ck = (row.i0 + row.i1) / 2; }
+        // One gene is drawn right under its match: the copy of the selected gene, or the one whose
+        // match is nearest to it. With no selected gene there, the typical pair: each pair asks for
+        // the row to be shifted by some amount, and the pair with the median shift is taken, so a
+        // gene that moved elsewhere does not pull its row off the page.
+        const match = await anchors(run, { ...top, i0: at.i0, i1: at.i1 }, row), all = [];
+        for (let i = row.i0; i <= row.i1; i++) {
+          const a = match(i);
+          if (a) all.push({ i, t: a.t, by: aim != null ? Math.abs(a.t - aim) : topX(a.t) - row.dir * (bp ? (c.start[i] + c.end[i]) / 2 * ppb : i * slot) });
+        }
+        all.sort((p, q) => p.by - q.by || p.i - q.i);
+        const hit = all[aim != null ? 0 : (all.length - 1) >> 1];
+        if (hit) { ax = topX(hit.t); cbp = (c.start[hit.i] + c.end[hit.i]) / 2; ck = hit.i; }
+        else { cbp = (c.start[row.i0] + c.end[row.i1]) / 2; ck = (row.i0 + row.i1) / 2; }   // matches only off the screen
       }
       const dir = row.dir, [lo, hi] = g.ranges[g.seqIndex.get(row.seq)];
       const xBp = p => place(ax + dir * (p - cbp) * ppb), xK = k => place(ax + dir * (k - ck) * slot);
@@ -482,7 +501,7 @@ export async function figure(view, run) {
   if (view.color === "kind") for (const k of ["s", "t", "d", "1"]) swatch(KIND[k], KIND_NAME[k]);
   else {
     if (view.color === "ks") { strip(VIRIDIS, `Ks to the top row, 0 to ${ksMax}`); swatch(GRAY, "not paired with it"); }
-    else { strip(RAMP, "gene order in the top row"); swatch(GRAY, "no gene there"); }
+    else { strip(RAMP, "gene order in the top row"); swatch(GRAY, "no partner in the top row"); }
     if (focal != null) swatch(INK, "selected gene");
   }
   for (const [color, label] of typeKey.values()) swatch(color, label);

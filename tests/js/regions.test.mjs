@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { makeRun, range } from "./helpers.mjs";
-import { findRows, ribbons, anchors, LINK, MIN_MATCH } from "../../src/phyloweave/viewer/regions.mjs";
+import { follow, findRows, ribbons, anchors, LINK, MIN_MATCH } from "../../src/phyloweave/viewer/regions.mjs";
 
 const top = { genome: "A", seq: "chr1", i0: 10, i1: 30 };
 const pick = (rows, gid) => rows.filter(r => r.genome === gid && r.via !== "top")
@@ -125,4 +125,58 @@ test("a gene whose partner lies outside the top row as shown has no gene there",
   assert.deepEqual(of(12), { t: 12, ks: 0.5, direct: true });
   const wider = await anchors(run, { ...top, i1: 55 }, { genome: "B" });   // after panning the top row that far
   assert.deepEqual(wider(42), { t: 52, ks: 0.5, direct: true });
+});
+
+// ---- after a drag: the rows for the stretch of the top row that is on screen now
+
+// A's genes 0-149 go with B's chr1, its genes 150-299 with B's chr2 (far from that chromosome's
+// start) and, fewer of them, with B's chr3; C has only the first half.
+const moved = () => makeRun({ genomes: { A: { chr1: 300 }, B: { chr1: 150, chr2: 400, chr3: 200 }, C: { chr1: 150 } },
+  pairs: { "A.vs.B": [...line(0, 0, 150), ...line(150, 350, 150), ...range(0, 75).map(k => [150 + 2 * k, 600 + k, 0.7, 3])], "A.vs.C": line(0, 0, 150) } });
+const bySeq = (rows, g) => rows.filter(r => r.genome === g).map(r => [r.seq, r.i0, r.i1, r.dir]);
+const where = (run, i0, i1) => ({ i0, i1, from: run.genome("A").cols.start[i0], to: run.genome("A").cols.end[i1] });
+const START = { top: { genome: "A", seq: "chr1" }, open: {}, hidden: [], at: null, out: [], placed: [] };
+const begin = async (run, i0 = 30, i1 = 70) => ({ ...START, rows: await findRows(run, { genome: "A", seq: "chr1", i0, i1 }) });
+
+test("after a drag the rows are those a search at that place gives", async () => {
+  const run = await moved(), view = await begin(run), next = await follow(run, view, where(run, 220, 260));
+  const fresh = await findRows(run, { genome: "A", seq: "chr1", i0: 220, i1: 260 });
+  assert.deepEqual(next.rows[0], view.rows[0]);                       // the top row itself is not touched
+  assert.deepEqual(next.rows.slice(1), fresh.slice(1));
+  assert.deepEqual(bySeq(next.rows, "B"), [["chr2", 420, 460, 1], ["chr3", 635, 655, 1]]);
+  assert.deepEqual(next.at, { i0: 220, i1: 260 });
+  const back = await follow(run, { ...view, ...next }, null);         // back where the search put it
+  assert.deepEqual(back.rows, view.rows);
+  assert.equal(back.at, null);
+});
+
+test("with a handful of genes on screen, or none, the rows are chosen for the 41 genes around them", async () => {
+  const run = await moved(), view = await begin(run);
+  const few = await follow(run, view, where(run, 239, 240));
+  assert.deepEqual(few.at, { i0: 239, i1: 240 });
+  assert.deepEqual(few.rows.slice(1), (await findRows(run, run.window("A", "chr1", 240000, 241600))).slice(1));
+  assert.equal(bySeq(few.rows, "B")[0][0], "chr2");
+  const gap = await follow(run, view, { i0: 240, i1: 239, from: 240700, to: 240900 });    // between two genes
+  assert.equal(gap.at.i1 - gap.at.i0 + 1, 41);
+  assert.equal(bySeq(gap.rows, "B")[0][0], "chr2");
+});
+
+test("what was done to a row by hand stays done while dragging", async () => {
+  const run = await moved(), view = { ...await begin(run), ...await follow(run, await begin(run), where(run, 200, 240)) };
+  const [two, three] = view.rows.filter(r => r.genome === "B");
+  two.dir = -two.dir; two.turned = true;                              // turned around
+  let next = await follow(run, view, where(run, 210, 250));
+  assert.deepEqual(next.rows.filter(r => r.genome === "B").map(r => [r.seq, r.dir]), [["chr2", -1], ["chr3", 1]]);
+  next = await follow(run, { ...view, ...next }, where(run, 220, 260));
+  assert.equal(next.rows.find(r => r.seq === "chr2").dir, -1);        // and still is after another drag
+  // moved above the other copy
+  const swapped = { ...view, placed: ["B"], rows: [view.rows[0], three, two] };
+  next = await follow(run, swapped, where(run, 210, 250));
+  assert.deepEqual(next.rows.map(r => r.seq), ["chr1", "chr3", "chr2"]);
+  // taken out: it stays out however far the drag goes along that region
+  let cut = { ...view, rows: view.rows.filter(r => r !== two), out: [{ genome: "B", seq: "chr2", i0: two.i0, i1: two.i1 }] };
+  for (const a of [215, 230, 245, 258]) {
+    cut = { ...cut, ...await follow(run, cut, where(run, a, a + 40)) };
+    assert.deepEqual(bySeq(cut.rows, "B").map(r => r[0]), ["chr3"]);
+  }
 });

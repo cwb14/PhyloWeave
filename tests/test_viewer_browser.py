@@ -254,7 +254,9 @@ def test_a_view_code_in_the_address_redraws_that_view(tiny_run):
     state = body(html)
     assert state.get("ready") == "1"
     assert view_of(state["code"]) == view_of(code)          # the page shows the same code back
-    assert state["genes"] == "25"                           # evenly spaced, so all of A's 13 and B's 12
+    # evenly spaced: all 13 genes of A, and 9 of B's 12. B is drawn turned around and lines up on its
+    # middle pair, gene 5 of both; that gene is the fifth from the left in A but the eighth in B
+    assert state["genes"] == "22"
     assert ">my gene</text>" in html and "genes evenly spaced" in html
     assert "tandem duplicate" in html                       # the key of "kind of duplicate"
     assert 'viewBox="0 0 252.28 ' in html                   # 89 mm
@@ -386,3 +388,69 @@ def test_the_line_about_a_gene_sits_right_under_the_figure(tiny_run, tmp_path):
     assert out["sideTaller"]                                 # the case that matters: a figure of two rows
     assert 0 <= out["gap"] <= 16, out
     assert out["left"] == 0 and out["width"] == 0, out       # as wide as the figure, and under it
+
+
+DRAG = """<script>
+(async () => {
+  const wait = ms => new Promise(done => setTimeout(done, ms));
+  const settled = async () => { await wait(80); while (state.drawing) await wait(20); };
+  while (document.body.dataset.ready !== "1") await wait(50);
+  const out = {}, fig = document.getElementById("pw-fig"), c = state.run.genome("A").cols;
+  const send = (kind, x) => fig.querySelector("svg").dispatchEvent(new PointerEvent(kind, { bubbles: true, clientX: x, clientY: 5, button: 0 }));
+  const drag = async dx => { send("pointerdown", 500); send("pointermove", 500 + dx / 2); send("pointermove", 500 + dx); await settled();
+                             out.during = row("B"); send("pointerup", 500 + dx); await settled(); };
+  const row = g => { const r = state.fig.rows.find(r => r.genome === g); return r ? r.seq + " " + (r.i1 - r.i0 + 1) : "none"; };
+  const middle = () => { const r = state.fig.rows[0]; return (r.from + r.to) / 2; };
+  const paired = () => document.querySelectorAll('#pw-fig [data-id^="B:"][data-g]').length;
+  const press = async sel => { document.querySelector(sel).click(); await settled(); };
+  const spot = id => { const b = document.querySelector(`[data-id="${id}"]`).getBoundingClientRect(); return b.x + b.width / 2; };
+  await go("A_150", "A");
+  out.start = [row("B"), paired() > 30];
+  const w = (state.fig.track.x1 - state.fig.track.x0) * fig.querySelector("svg").clientWidth / state.fig.w;
+  for (let k = 0; k < 6; k++) await drag(-0.8 * w);      // along A from gene 150 to about gene 345
+  const there = middle();
+  out.dragged = [row("B"), paired() > 30, there > 330000 && there < 360000];
+  await press("#pw-zin"); await press("#pw-zin"); await press("#pw-zin");
+  out.zoomed = [Math.abs(middle() - there) < 2000, paired() > 3];      // zooms where you are, not at the searched gene
+  const r = state.fig.rows[0], id = "A:" + (r.i0 + 2), x = spot(id), node = document.querySelector(`[data-id="${id}"]`);
+  for (const kind of ["pointerdown", "pointerup"]) node.dispatchEvent(new PointerEvent(kind, { bubbles: true, clientX: x, clientY: 5, button: 0 }));
+  await settled();
+  out.clicked = [state.view.focal === c.name[r.i0 + 2], Math.abs(spot(id) - x) < 1];   // the clicked gene stays under the pointer
+  await go("A_150", "A");
+  await drag(-5 * w);                                    // one long drag
+  out.long = [row("B"), paired() > 30];
+  await press("#pw-zreset");
+  out.reset = [row("B"), paired() > 30, Math.abs(middle() - 151300) < 2000];
+  await drag(-5 * w);
+  await press('#pw-spacing button[data-v="order"]');     // spacing starts again from the searched gene
+  out.spacing = [row("B"), paired() > 30];
+  await press('#pw-spacing button[data-v="bp"]');
+  document.querySelector('.rowline button[title^="Take this row"]').click(); await settled();
+  await drag(-0.2 * w);
+  out.cut = row("B");
+  await press("#pw-update");
+  out.updated = row("B").split(" ")[0];
+  out.error = document.getElementById("pw-error").hidden ? "" : document.getElementById("pw-error").textContent;
+  document.body.dataset.drag = JSON.stringify(out);
+})();
+</script>"""
+
+
+def test_dragging_finds_the_matching_regions_again(long_run, tmp_path):
+    """Drag from A's gene 150, whose match is on B's chr1, to genes whose match is on B's chr2."""
+    page = view.build(long_run)["path"]
+    with open(page) as fh:
+        html = fh.read()
+    with open(tmp_path / "drag.html", "w") as fh:
+        fh.write(html.replace("</body>", DRAG + "</body>"))
+    out = json.loads(unescape(body(dom(str(tmp_path / "drag.html"), "A_150", until="data-drag="))["drag"]))
+    assert out["error"] == ""
+    assert out["start"][0].startswith("chr1 ") and out["start"][1]
+    assert out["dragged"][0].startswith("chr2 ") and out["dragged"][1:] == [True, True], out
+    assert out["zoomed"] == [True, True], out
+    assert out["clicked"] == [True, True], out
+    assert out["long"][0].startswith("chr2 ") and out["long"][1], out
+    assert out["reset"][0].startswith("chr1 ") and out["reset"][1:] == [True, True], out
+    assert out["spacing"][0].startswith("chr1 ") and out["spacing"][1], out
+    assert out["cut"] == "none"                             # a row taken out stays out
+    assert out["updated"] == "chr1"                         # until the rows are asked for again

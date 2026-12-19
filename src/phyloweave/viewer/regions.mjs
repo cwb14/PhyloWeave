@@ -1,7 +1,8 @@
 // Which regions become rows, which way each row runs, and which genes are joined by ribbons.
-// Everything comes from PhyloWeave's own gene pairs; the two numbers below are PhyloWeave's too.
+// Everything comes from PhyloWeave's own gene pairs; LINK and MIN_MATCH are PhyloWeave's too.
 
 export const LINK = 20;       // genes: partners this close on one sequence are one region
+export const GENES = 41;      // genes a search shows: the gene itself and 20 on each side
 export const MIN_MATCH = 4;   // genes of the top row a region must match, as a block needs 4 pairs
 
 function note(map, key, value) {
@@ -64,6 +65,43 @@ export async function findRows(run, top) {
     for (const { members, ...row } of found) rows.push(row);
   }
   return rows;
+}
+
+const overlap = (a, b) => a.genome === b.genome && a.seq === b.seq && a.i0 <= b.i1 && b.i0 <= a.i1;
+
+// Whether the user took this region out of the figure.
+export const isOut = (view, r) => (view.out ?? []).some(o => overlap(o, r));
+
+// The top-row genes that rows are chosen by: those from i0 to i1 (default: the searched window),
+// and at least the 41 that a search shows, so that a close-up of two genes has rows too.
+export function chosenBy(run, top, at) {
+  const { i0, i1 } = at ?? top, c = run.genome(top.genome).cols;
+  if (!at || i1 - i0 + 1 >= GENES) return { genome: top.genome, seq: top.seq, i0, i1 };
+  const w = run.window(top.genome, top.seq, c.start[i0], c.end[i1], GENES);
+  return { genome: top.genome, seq: top.seq, i0: w.i0, i1: w.i1 };
+}
+
+// The rows for the stretch of the top row that is on screen, {i0, i1, from, to} (null: the searched
+// window), as a search there would choose them: {rows, at, out}; at: the genes on screen, or the
+// nearest ones when there are none. The top row itself stays as it is, so
+// the page does not move. What the user did to a region (turned, moved, taken out) stays with the
+// region for as long as it is on the page.
+export async function follow(run, view, shown) {
+  const top = view.rows[0], w = shown && (shown.i1 >= shown.i0 ? shown : run.window(top.genome, top.seq, shown.from, shown.to, GENES));
+  const at = w ? { i0: w.i0, i1: w.i1 } : null;
+  const found = (await findRows(run, chosenBy(run, top, at))).slice(1);
+  const out = (view.out ?? []).map(o => {
+    const now = found.filter(r => overlap(o, r));
+    return { genome: o.genome, seq: o.seq, i0: Math.min(o.i0, ...now.map(r => r.i0)), i1: Math.max(o.i1, ...now.map(r => r.i1)) };
+  });
+  const old = view.rows.slice(1), rank = r => { const k = old.findIndex(o => overlap(o, r)); return k < 0 ? old.length : k; };
+  const rows = found.filter(r => !isOut({ out }, r)).map(r =>
+    old.some(o => o.turned && overlap(o, r)) ? { ...r, dir: -r.dir, turned: true } : r);
+  for (const id of view.placed ?? []) {                  // rows the user put in order keep that order
+    const mine = rows.filter(r => r.genome === id).sort((a, b) => rank(a) - rank(b));
+    rows.forEach((r, k) => { if (r.genome === id) rows[k] = mine.shift(); });
+  }
+  return { rows: [top, ...rows], at, out };
 }
 
 // For the genes of one row, their gene of the top row: {t, ks, direct}, or null.

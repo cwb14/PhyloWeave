@@ -239,3 +239,32 @@ def make_tiny_run(root) -> str:
 @pytest.fixture
 def tiny_run(tmp_path):
     return make_tiny_run(tmp_path / "tiny")
+
+
+def make_long_run(root) -> str:
+    """Two genomes whose shared order is broken: genes 0-249 of A (chr1) go with B's chr1, its
+    genes 250-599 with B's chr2, 651 kb further along. One gene of 600 bp per kb, named
+    <genome>_<index>; 0-based, half-open."""
+    root = str(root)
+    for sub in ("genes", "synteny"):
+        os.makedirs(os.path.join(root, sub))
+
+    def write(rel, lines):
+        with open(os.path.join(root, rel), "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+    places = {"A": [("chr1", 1000 * (k + 1)) for k in range(600)],
+              "B": [("chr1", 1000 * (k + 1)) for k in range(250)] + [("chr2", 1000 * (k + 902)) for k in range(350)]}
+    write("genomes.tsv", ["genome\tsize_bp\tsequences\tgenes", "A\t602000\t1\t600", "B\t1505000\t2\t600"])
+    for g, genes in places.items():
+        write(f"genes/{g}.genes.tsv", ["gene\tseq\tstart\tend\tstrand\tprotein\tidentity\tcoverage\tframeshifts\tstops\tn_proteins"] + [
+            f"{g}_{k}\t{seq}\t{s}\t{s + 600}\t+\tP{k}\t0.9\t1.000\t0\t0\t1" for k, (seq, s) in enumerate(genes)])
+        write(f"genes/{g}.bed", [f"{seq}\t{s}\t{s + 600}\t{g}_{k}\t900\t+" for k, (seq, s) in enumerate(genes)])
+    write("synteny/A.vs.B.anchors.tsv", ["gene_a\tgene_b\tblock\taa_identity\taa_compared\tprotein"] + [
+        f"A_{k}\tB_{k}\t{1 if k < 250 else 2}\t0.9\t200\tP{k}" for k in range(600)])
+    return root
+
+
+@pytest.fixture
+def long_run(tmp_path):
+    return make_long_run(tmp_path / "long")
