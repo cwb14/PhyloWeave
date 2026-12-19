@@ -24,6 +24,7 @@ const DENSE = 300;                                        // more narrow feature
 const TICK = 1.4;                                         // a gene narrower than this is a tick, not an arrow
 const SHADES = 32;                                        // colors of a ramp used for ticks, so that ticks of one color are one shape
 const LIFT = 8;                                           // one level of gene names above another
+const LANE = 8.5;                                         // from one line of overlapping genes to the next
 const TH = 4, T_PITCH = 5.5, T_TOP = 9, T_GAP = 1.5;      // track features: height, row pitch, first row below the genes, between tracks
 const f = v => String(Math.round(v * 100) / 100);
 
@@ -186,6 +187,30 @@ export async function figure(view, run) {
       let narrow = 0;
       for (const v of geo.values()) if (v.x1 - v.x0 < TICK) narrow++;
       const ticky = drawn.length ? drawn[0].ticky : geo.size > 60 && narrow > geo.size / 2;
+      // Gene models that overlap on the sequence are drawn on separate lines, the first on the line
+      // of the row (to scale only: evenly spaced genes and ticks never hide each other). The selected
+      // gene's group and labeled genes are placed first, so they stay on the row's line.
+      let lanes = 1;
+      for (const v of geo.values()) v.lane = 0;
+      if (bp && !ticky) {
+        const kept = [], end = [];                 // per line: the genes placed first, and where the last other gene ends
+        const first = i => (focal != null && geo.get(i).a?.t === focal) || !!view.labels[c.name[i]];
+        const free = (l, i) => (kept[l] ?? []).every(j => c.start[i] >= c.end[j] || c.start[j] >= c.end[i]);
+        for (const i of geo.keys()) if (first(i)) {
+          let l = 0;
+          while (!free(l, i)) l++;
+          (kept[l] ??= []).push(i);
+          geo.get(i).lane = l;
+        }
+        for (const i of geo.keys()) if (!first(i)) {          // in order of start
+          let l = 0;
+          while (c.start[i] < (end[l] ?? 0) || !free(l, i)) l++;
+          end[l] = Math.max(end[l] ?? 0, c.end[i]);
+          geo.get(i).lane = l;
+        }
+        lanes = Math.max(kept.length, end.length, 1);
+      }
+      const deep = (lanes - 1) * LANE;
       // names to write above this row's genes, each on the lowest level where it has room
       const tags = [], levels = [];
       for (const [i, v] of geo) {
@@ -211,12 +236,13 @@ export async function figure(view, run) {
       for (const track of tracksOf(row.genome)) {
         const feats = to > from ? run.featuresIn(track, row.seq, from, to) : [];
         const rows = feats.reduce((m, ft) => Math.max(m, ft.row + 1), 1);
-        blocks.push({ track, feats, y: y + T_TOP + below });
+        blocks.push({ track, feats, y: y + deep + T_TOP + below });
         below += rows * T_PITCH + T_GAP;
       }
       if (below) below += T_TOP - H / 2 - 0.8 - T_GAP + 1;      // so that ribbons start to curve just under the last track row
+      below += deep;
       drawn.push({ row, grp, g, c, y, i0, i1, geo, xBp, xAt, dir, along, blocks, below, tags, ticky, first: row === grp.shown[0] });
-      fig.rows.push({ genome: row.genome, seq: row.seq, i0, i1, dir, y, via: row.via, below, row: view.rows.indexOf(row), from, to });
+      fig.rows.push({ genome: row.genome, seq: row.seq, i0, i1, dir, y, via: row.via, below, row: view.rows.indexOf(row), from, to, lanes });
       y += PITCH + below;
     }
   }
@@ -257,7 +283,10 @@ export async function figure(view, run) {
       const [a0, a1] = grow(a), [b0, b1] = grow(b);
       const grp = a.a ? a.a.t : b.a ? b.a.t : null, sel = focal != null && grp === focal;
       const fill = kind ? (sel ? INK : "#9aa1aa") : a.fill === GRAY ? b.fill : a.fill, fo = sel ? 0.55 : r.direct ? 0.32 : 0.14;
-      if (A.below) inside.push({ t: "path", stem: true, grp, y0: y1, y1: yb, d: box(a0, a1, y1, yb), fill, fo: fo * 0.3 });
+      // a pale stem joins the ribbon to a gene that has lines of genes or tracks between them
+      const ya = y1 + a.lane * LANE, yt = y2 + b.lane * LANE;
+      if (yb - ya > 1) inside.push({ t: "path", stem: true, grp, y0: ya, y1: yb, d: box(a0, a1, ya, yb), fill, fo: fo * 0.3 });
+      if (b.lane) inside.push({ t: "path", stem: true, grp, y0: y2, y1: yt, d: box(b0, b1, y2, yt), fill, fo: fo * 0.3 });
       inside.push({ t: "path", ribbon: true, direct: r.direct, twist, grp, rows, pair: [r.a, r.b], y0: yb, y1: y2, fill, fo, d: link(a0, a1, twist ? b1 : b0, twist ? b0 : b1) });
     };
     if (!A.ticky && !B.ticky) { for (const r of list) one(r, false); continue; }
@@ -288,7 +317,7 @@ export async function figure(view, run) {
 
   // ---- the typed region, the chromosomes, the genes
   for (const d of drawn) {
-    const { c, y: ry, geo } = d;
+    const { c, y: row_y, geo } = d;
     if (d.row.via === "top" && view.mark) {
       let a, b;
       if (bp) { a = d.xBp(view.mark.start); b = d.xBp(view.mark.end); }
@@ -297,15 +326,15 @@ export async function figure(view, run) {
         if (inside_.length) { a = Math.min(...inside_.map(v => v.x0)); b = Math.max(...inside_.map(v => v.x1)); }
       }
       if (a !== undefined)
-        inside.push({ t: "path", role: "mark", d: box(Math.min(a, b), Math.max(a, b), ry - H / 2 - 2.5, ry + H / 2 + 2.5),
+        inside.push({ t: "path", role: "mark", d: box(Math.min(a, b), Math.max(a, b), row_y - H / 2 - 2.5, row_y + H / 2 + 2.5),
                       fill: "#000", fo: 0.07, x0: Math.min(a, b), x1: Math.max(a, b) });
     }
     if (d.along && d.along[1] - d.along[0] > 0.5)
-      inside.push({ t: "path", role: "chromosome", stroke: "#9aa1aa", sw: 0.5, d: `M${f(d.along[0])},${f(ry)}H${f(d.along[1])}` });
+      inside.push({ t: "path", role: "chromosome", stroke: "#9aa1aa", sw: 0.5, d: `M${f(d.along[0])},${f(row_y)}H${f(d.along[1])}` });
     const ticks = new Map();
     for (const [i, v] of geo) {
       const id = `${d.row.genome}:${i}`, grp = v.a ? v.a.t : null, w = v.x1 - v.x0, ex = c.ex[i];
-      const base = { t: "path", gene: id, grp, x0: v.x0, x1: v.x1 };
+      const ry = row_y + v.lane * LANE, base = { t: "path", gene: id, grp, x0: v.x0, x1: v.x1, lane: v.lane };
       if (d.ticky && !(focal != null && grp === focal) && !view.labels[c.name[i]]) {
         // every gene is still drawn, as its own tick; ticks of one color share one shape
         const mid = (v.x0 + v.x1) / 2, hw = Math.max(w, 0.5) / 2, e = ticks.get(v.fill) ?? { d: "", n: 0 };
@@ -332,8 +361,8 @@ export async function figure(view, run) {
     // names above the genes: a tick from the gene, the name over it, higher where names would collide
     for (const tag of d.tags) {
       const up = 3 + tag.level * LIFT;
-      inside.push({ t: "path", role: tag.role === "focal" ? "focal" : "tick", d: `M${f(tag.mid)},${f(ry - H / 2 - 1)}v${f(-up)}`, stroke: INK, sw: tag.role === "focal" ? 0.5 : 0.35 });
-      inside.push(text(tag.role, tag.x, ry - H / 2 - 2.2 - up, tag.s, { size: tag.size, anchor: "middle", bold: tag.bold, fill: INK }));
+      inside.push({ t: "path", role: tag.role === "focal" ? "focal" : "tick", d: `M${f(tag.mid)},${f(row_y - H / 2 - 1)}v${f(-up)}`, stroke: INK, sw: tag.role === "focal" ? 0.5 : 0.35 });
+      inside.push(text(tag.role, tag.x, row_y - H / 2 - 2.2 - up, tag.s, { size: tag.size, anchor: "middle", bold: tag.bold, fill: INK }));
     }
   }
 

@@ -381,3 +381,43 @@ test("zoomed out, a block band never takes the black of the selected gene or a g
     assert.notEqual(pink[0].fill, "#ff00ff", `A_${k} given its own color: the band of the whole block took it`);
   }
 });
+
+test("genes that overlap are drawn on separate lines, the selected gene on the row's own line", async () => {
+  // A_3 is a long model (16-46 kb) that spans A_4, A_5 and A_6; A_5 and A_6 overlap each other too
+  const plain = (from, n) => range(0, n).map(k => ({ start: from + 5000 * k, end: from + 5000 * k + 2000 }));
+  const A = [...plain(1000, 3), { start: 16000, end: 46000 }, { start: 18000, end: 20000 }, { start: 24000, end: 27000 },
+             { start: 26000, end: 28000 }, ...plain(50000, 20)];
+  const run = await makeRun({ genomes: { A: { chr1: A }, B: { chr1: plain(1000, 27) } }, pairs: { "A.vs.B": line(0, 0, 27) } });
+  const laneOf = (fig, name) => genes(fig).find(it => it.gene === name).lane;
+  const topOf = it => Number(/^M[-\d.]+,([-\d.]+)/.exec(it.d)[1]);                 // the upper edge of a gene's shape
+  const fig = await figure(await open(run, "A_5"), run);
+  assert.equal(laneOf(fig, "A:5"), 0);                       // the selected gene stays on the line of the row
+  assert.equal(laneOf(fig, "A:3"), 1);                       // the long model that spans it
+  assert.equal(laneOf(fig, "A:6"), 2);                       // overlaps both
+  assert.equal(laneOf(fig, "A:4"), 0);                       // inside the long model, but free on the row's line
+  assert.ok(genes(fig).filter(it => !["A:3", "A:6"].includes(it.gene)).every(it => it.lane === 0));
+  // no two genes of one line overlap on the page
+  for (const g of ["A", "B"]) for (const lane of [0, 1, 2]) {
+    const on = genes(fig).filter(it => it.gene.startsWith(g + ":") && it.lane === lane).sort((u, v) => u.x0 - v.x0);
+    for (let k = 1; k < on.length; k++) assert.ok(on[k].x0 >= on[k - 1].x1 - 1e-6, `${on[k - 1].gene} and ${on[k].gene} share a line`);
+  }
+  // each line lies under the one before, and the next row moves down to make room
+  const step = topOf(genes(fig).find(it => it.gene === "A:3")) - topOf(genes(fig).find(it => it.gene === "A:5"));
+  assert.ok(step >= 7 && step <= 10, `lines ${step} pt apart`);
+  close(topOf(genes(fig).find(it => it.gene === "A:6")) - topOf(genes(fig).find(it => it.gene === "A:5")), 2 * step);
+  const even = await figure(await open(run, "A_5", "A", { spacing: "order" }), run);
+  assert.ok(genes(even).every(it => it.lane === 0));        // evenly spaced genes never overlap
+  close((fig.rows[1].y - fig.rows[0].y) - (even.rows[1].y - even.rows[0].y), 2 * step);
+  assert.equal(fig.rows[0].lanes, 3);
+  assert.equal(fig.rows[1].lanes, 1);
+  // a ribbon leaves a gene of an upper line through a pale stem that runs down past the lines under it
+  const stems = flat(fig).filter(it => it.stem);
+  assert.ok(stems.length >= 20);                             // every paired gene of row A but those on its last line
+  // with B on top, ribbons reach A's lower lines through a stem from the top of the row
+  const under = await figure(await open(run, "B_5", "B"), run);
+  assert.equal(laneOf(under, "A:5"), 0);
+  assert.equal(laneOf(under, "A:3"), 1);
+  const reach = flat(under).filter(it => it.stem);
+  assert.equal(reach.length, 2);                             // to A_3 and A_6, the two genes off the row's line
+  close(Math.max(...reach.map(it => it.y1)), topOf(genes(under).find(it => it.gene === "A:6")) - 0.8);
+});

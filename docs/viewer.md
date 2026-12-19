@@ -29,7 +29,7 @@ Each genome is drawn as one row: its region with the most genes matching the top
 - Click a gene to select it: the rows line up on its copies and the line under the figure gives its name, proteins, position, kind, Ks and number of copies per genome. Double-click a gene to search it, which puts its genome on top.
 - Drag to pan. Zoom with the buttons or Ctrl/⌘ and the mouse wheel. **Update rows** chooses the rows again for what the top row now shows.
 
-Zoomed in, genes show their coding exons. Zoomed out far enough, every gene is a tick and every syntenic block is one band, so a whole chromosome can be viewed. The whole figure switches at once, when the top row shows more than 60 genes too narrow for arrows.
+Gene models that overlap on the sequence are drawn on separate lines under the row's line, so none hides another; the selected gene stays on the row's line. Zoomed in, genes show their coding exons. Zoomed out far enough, every gene is a tick and every syntenic block is one band, so a whole chromosome can be viewed. The whole figure switches at once, when the top row shows more than 60 genes too narrow for arrows.
 
 ## Reading the figure
 
