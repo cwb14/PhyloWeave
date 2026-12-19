@@ -11,6 +11,7 @@ import { TRACK_COLORS } from "./run.mjs";
 
 export const INK = "#1b1f24", GRAY = "#c6cad0", MUTED = "#6b7280", NEUTRAL = "#8a9099";
 export const RAMP = ["#0072B2", "#56B4E9", "#009E73", "#E69F00", "#D55E00", "#CC79A7"];
+export const ELSEWHERE = ["#BFA3EC", "#42208A"];           // one hue that RAMP does not have
 export const VIRIDIS = ["#440154", "#3b528b", "#21918c", "#5ec962", "#fde725"];
 export const KIND = { s: "#0072B2", t: "#D55E00", d: "#E69F00", 1: GRAY, "?": GRAY };
 export const KIND_NAME = { s: "syntenic duplicate", t: "tandem duplicate", d: "dispersed duplicate", 1: "single copy", "?": "kind not known" };
@@ -62,6 +63,32 @@ function fit(s, size, width) {
   if (textWidth(s, size) <= width) return s;
   while (s.length > 1 && textWidth(s + "\u2026", size) > width) s = s.slice(0, -1);
   return s + "\u2026";
+}
+// Genes with no partner in the top row that are paired with a gene of another row on the page.
+// Genes joined by such pairs, directly or through one another, are one group and share a color. A
+// group with a member paired to a gene that goes with the top row takes that gene's place there
+// (kin.t); any other group takes the place, from left to right, of its gene in the highest row that
+// has one (kin.at, 0 to 1). Genes with no partner on the page get no kin.
+async function kinship(run, drawn) {
+  const of = new Map(), key = (k, i) => k * CODE + i, root = x => { while (of.get(x).up !== x) x = of.get(x).up = of.get(of.get(x).up).up; return x; };
+  for (let j = 1; j < drawn.length; j++) for (let k = 0; k < j; k++) {
+    const A = drawn[k], B = drawn[j], pairs = await run.partners(B.row.genome, A.row.genome);
+    for (const [i, v] of B.geo) for (const p of pairs.get(i) ?? []) {
+      const u = A.geo.get(p.i), x = key(k, p.i), y = key(j, i);
+      if (!u || (u.a && v.a) || u === v) continue;
+      for (const [w, z] of [[u, x], [v, y]]) if (!w.a && !of.has(z)) of.set(z, { up: z, v: w, k: z === x ? k : j, t: null });
+      if (u.a || v.a) { const e = of.get(u.a ? y : x), from = u.a ? k : j; if (!e.t || from < e.t.from) e.t = { t: (u.a ?? v.a).t, from }; }
+      else { const a = root(x), b = root(y); if (a !== b) of.get(Math.max(a, b)).up = Math.min(a, b); }       // the highest row's gene leads
+    }
+  }
+  for (const [x, e] of of) {                               // the group's link to the top row nearest to it
+    const lead = of.get(root(x));
+    if (e.t && (!lead.t || e.t.from < lead.t.from)) lead.t = e.t;
+  }
+  for (const [x, e] of of) {
+    const y = root(x), lead = of.get(y), d = drawn[lead.k], at = d.i1 > d.i0 ? (y % CODE - d.i0) / (d.i1 - d.i0) : 0.5;
+    e.v.kin = lead.t ? { t: lead.t.t } : { at: d.dir < 0 ? 1 - at : at };
+  }
 }
 const box = (x0, x1, y0, y1) => `M${f(x0)},${f(y0)}H${f(x1)}V${f(y1)}H${f(x0)}Z`;
 
@@ -280,8 +307,10 @@ export async function figure(view, run) {
     if (view.color === "kind") return KIND[d.c.kind[i]] ?? GRAY;
     const shade = d.ticky ? x => Math.round(Math.max(0, Math.min(1, x)) * (SHADES - 1)) / (SHADES - 1) : x => x;
     if (view.color === "ks") return d.row.via === "top" ? NEUTRAL : v.a && v.a.direct && v.a.ks != null ? ramp(VIRIDIS, shade(v.a.ks / ksMax)) : GRAY;
-    return v.a ? ramp(RAMP, shade((v.a.t - seen.i0) / span)) : GRAY;
+    if (v.a || v.kin?.t != null) return ramp(RAMP, shade(((v.a ?? v.kin).t - seen.i0) / span));
+    return v.kin ? ramp(ELSEWHERE, shade(v.kin.at)) : GRAY;
   };
+  if (view.color === "pos") await kinship(run, drawn);
   for (const d of drawn) for (const [i, v] of d.geo) {
     v.plain = plainOf(d, i, v);
     v.fill = view.labels[d.c.name[i]]?.color ?? (view.color !== "kind" && v.a && focal != null && v.a.t === focal ? INK : v.plain);
@@ -501,7 +530,11 @@ export async function figure(view, run) {
   if (view.color === "kind") for (const k of ["s", "t", "d", "1"]) swatch(KIND[k], KIND_NAME[k]);
   else {
     if (view.color === "ks") { strip(VIRIDIS, `Ks to the top row, 0 to ${ksMax}`); swatch(GRAY, "not paired with it"); }
-    else { strip(RAMP, "gene order in the top row"); swatch(GRAY, "no partner in the top row"); }
+    else { 
+      strip(RAMP, "gene order in the top row");
+      if (drawn.some(d => [...d.geo.values()].some(v => !v.a && v.kin?.at != null))) strip(ELSEWHERE, "paired among the other rows only");
+      swatch(GRAY, "no partner on this page");
+    }
     if (focal != null) swatch(INK, "selected gene");
   }
   for (const [color, label] of typeKey.values()) swatch(color, label);

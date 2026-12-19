@@ -35,7 +35,7 @@ Gene models that overlap on the sequence are drawn on separate lines under the r
 
 ## Reading the figure
 
-- **Gene color.** *Order in the top row* gives each top-row gene a color along a ramp that runs from the left to the right edge of the top row as shown, and every gene in the other rows the color of the top-row gene it goes with. Gray genes have no partner in the top row as shown. *Ks to the top row* and *Kind of duplicate* (syntenic, tandem, dispersed, single) are the other choices.
+- **Gene color.** *Order in the top row* gives each top-row gene a color along a ramp that runs from the left to the right edge of the top row as shown, and every gene in the other rows the color of the top-row gene it goes with. Genes paired with each other in the lower rows but with no gene of the top row are violet, light to dark along the highest row that has them. Gray genes have no partner on the page. *Ks to the top row* and *Kind of duplicate* (syntenic, tandem, dispersed, single) are the other choices.
 - **Black** is the selected gene and its copies.
 - **Genes named `_d`** (`Brapa_d000123`) were found only when a genome was compared with itself, in the duplicated-genes step. They have copies in their own genome (open them with `+1 copy`) and no partner in another genome, so no ribbon leads from them to another genome. The line under the figure says so and names the copies.
 - **Ribbons** join genes in neighboring rows. A strong ribbon is a gene pair in PhyloWeave's tables. A faint ribbon joins two genes that PhyloWeave did not pair with each other but that both go with the same gene of the top row.

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { makeRun, packRun, range } from "./helpers.mjs";
-import { figure, newView, GRAY, INK, KIND } from "../../src/phyloweave/viewer/figure.mjs";
+import { figure, newView, GRAY, INK, KIND, RAMP, ELSEWHERE, ramp } from "../../src/phyloweave/viewer/figure.mjs";
 import { follow } from "../../src/phyloweave/viewer/regions.mjs";
 import { toSVG } from "../../src/phyloweave/viewer/svg.mjs";
 import { parseNewick, prune, tipOrder } from "../../src/phyloweave/viewer/tree.mjs";
@@ -459,5 +459,31 @@ test("after a drag the rows line up with what the top row shows, and the top row
 
 test("the key says what a gray gene is", async () => {
   const run = await three(), fig = await figure(await open(run, "A_30"), run);
-  assert.ok(texts(fig, "key").some(t => t.s === "no partner in the top row"));
+  assert.ok(texts(fig, "key").some(t => t.s === "no partner on this page"));
+});
+
+test("genes paired only among the lower rows share a color of their own; genes with no partner on the page stay gray", async () => {
+  // A's genes 20-39 have no partner. B and C are paired all along (C runs the other way), except
+  // genes 30-32 of B. D's gene 25 is paired with C's only, its gene 27 with B's gene 12 as well.
+  const same = range(0, 60).filter(i => i < 20 || i > 39), run = await makeRun({
+    genomes: { A: { chr1: 60 }, B: { chr1: 60 }, C: { chr1: 60 }, D: { chr1: 60 } }, tree: "(((A:1,B:1):1,C:2):1,D:3);",
+    pairs: { "A.vs.B": same.map(i => [i, i, 0.4, 1]), "A.vs.C": same.map(i => [i, 59 - i, 0.4, 1]), "A.vs.D": range(5, 15).map(i => [i, i, 0.4, 1]),
+             "B.vs.C": range(0, 60).filter(i => i < 30 || i > 32).map(i => [i, 59 - i, 0.4, 1]), "C.vs.D": [[34, 25, 0.5, 2]], "B.vs.D": [[12, 27, 0.5, 2]] } });
+  const view = { ...await newView(run, run.find("chr1:1-62,000", "A")), color: "pos" }, fig = await figure(view, run);
+  const fill = id => genes(fig).find(g => g.gene === id).fill;
+  const at = i => ramp(ELSEWHERE, i / 59), top = i => ramp(RAMP, i / 59);
+  assert.equal(fill("B:25"), at(25));                        // placed by the highest row that has it
+  assert.equal(fill("C:34"), fill("B:25"));                  // its partner shares it
+  assert.equal(fill("D:25"), fill("B:25"));                  // and so does a partner's partner
+  assert.notEqual(fill("B:22"), fill("B:38"));               // the color still tells the order
+  for (const id of ["B:31", "C:28", "D:40"]) assert.equal(fill(id), GRAY, id);
+  assert.equal(fill("B:10"), top(10));                       // genes that go with the top row are as before
+  assert.equal(fill("D:27"), top(12));                       // paired with a gene that does: the color of that gene
+  const violet = flat(fig).filter(it => it.ribbon && it.fill === at(25));
+  assert.ok(violet.length >= 2);                             // the ribbons carry it too
+  const keys = f => texts(f, "key").map(t => t.s);
+  assert.ok(keys(fig).includes("paired among the other rows only") && keys(fig).includes("no partner on this page"));
+  assert.ok(!keys(await figure(await open(await three(), "A_30"), await three())).includes("paired among the other rows only"));
+  const ks = await figure({ ...view, color: "ks" }, run);    // Ks to the top row has nothing to say about them
+  assert.equal(genes(ks).find(g => g.gene === "B:25").fill, GRAY);
 });
