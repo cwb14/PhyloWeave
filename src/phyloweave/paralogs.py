@@ -14,8 +14,9 @@ from collections import defaultdict
 import numpy as np
 
 from . import lift
+from .copies import best_scores, settle, splitter
 from .ks import pair_ks, peak, read_ks
-from .loci import Genome, cut_nested, make_genome
+from .loci import Genome, make_genome
 from .synteny import (MAX_GENE_DIST, MIN_BLOCK_ANCHORS, _UF, _chain, _collect, _ranks,
                       candidates)
 from .util import write_atomic
@@ -33,19 +34,26 @@ KINDS = ("syntenic", "tandem", "dispersed", "single")
 CACHE_VERSION = 1
 
 
-def widen(genome: Genome, wide_models, fetch=None) -> Genome:
+def widen(genome: Genome, wide_models, fetch=None, split=None) -> Genome:
     """The genome with the weaker matches added. Genes already known keep their name and place;
     a gene seen only here is named <genome>_d000001, ... With fetch (the --aln lines of the
     weaker matches, see loci.cut_nested) no added match keeps an intron that holds a whole
-    other gene, known or new."""
+    other gene, known or new; with split (see copies.settle) none joins two copies of a gene."""
     models = list(genome.models)
     seen = {(m.protein, m.seq, m.start, m.end, m.strand) for m in models}
-    seen |= genome.recut                  # found again here as they were before the cut
+    seen |= genome.recut                  # found again here as they were before that
+    best = best_scores(genome.models, {loc.rep for loc in genome.loci})
+    wide_models = list(wide_models) + [m for m, _ in genome.aside
+                                       if m.score >= WIDE_OUTS * best[m.protein]]
     models += [m for m in wide_models
                if (m.protein, m.seq, m.start, m.end, m.strand) not in seen]
     if fetch is not None:
         order = {name: i for i, (name, _) in enumerate(genome.seqs)}
-        models = cut_nested(models, order, len(genome.models), fetch)[0]
+        aside = {lift.alignment_key(m): lines for m, lines in genome.aside}
+        models = settle(models, order, len(genome.models),
+                        lambda keys: {**fetch({k for k in keys if k not in aside}),
+                                      **{k: aside[k] for k in keys if k in aside}},
+                        split)[0]
     out = make_genome(genome.gid, genome.seqs, models, known=len(genome.models))
     names: list = [None] * len(out.loci)
     for loc in genome.loci:
@@ -126,9 +134,11 @@ def covered(blocks: list) -> int:
 
 def analyze(args) -> tuple:
     """Everything for one genome. Writes duplicates/<genome>.{genes,pairs,blocks}.tsv."""
-    gid, pkl, gff, base, work, threads, cut_introns = args
-    genome = widen(Genome.load(pkl), lift.parse_gff(gff),
-                   (lambda keys: lift.alignments(gff, keys)) if cut_introns else None)
+    gid, pkl, gff, base, work, threads, cut_introns, split = args    # split: None or (genome
+    main = Genome.load(pkl)                                           # FASTA, protein FASTA)
+    genome = widen(main, lift.parse_gff(gff),
+                   (lambda keys: lift.alignments(gff, keys)) if cut_introns else None,
+                   split and splitter(*split, sum(n for _, n in main.seqs), WIDE_OUTS, threads))
     kind, group = classify(genome)
     anchors, blocks = self_synteny(genome, group)
     os.makedirs(work, exist_ok=True)

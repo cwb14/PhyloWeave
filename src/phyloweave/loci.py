@@ -40,8 +40,10 @@ class Genome:
     loci: list            # list[Locus], sorted by (sequence order, start)
     locus_of: list        # model index -> locus index
     names: list | None = None    # gene names, where they are not simply numbered
-    recut: frozenset = frozenset()   # alignments that cut_nested cut or dropped, named as
+    recut: frozenset = frozenset()   # alignments that were split, cut or dropped, named as
                                      # they were read (lift.alignment_key)
+    aside: tuple = ()     # (alignment, its --aln lines) of copies split off that score too low
+                          # for the main search (copies.split_joined); the wider one takes them
 
     def gene_name(self, locus_idx: int) -> str:
         return self.names[locus_idx] if self.names else f"{self.gid}_g{locus_idx + 1:06d}"
@@ -132,7 +134,7 @@ def build_loci(models: list, seq_order: dict, known: int = 0) -> tuple:
     return loci, [rep_idx[locus_of[i]] for i in range(len(models))]
 
 
-def cut_nested(models: list, seq_order: dict, known: int, fetch) -> tuple:
+def cut_nested(models: list, seq_order: dict, known: int, fetch, origin: dict | None = None) -> tuple:
     """No alignment keeps an intron that holds a whole other gene.
 
     Such an intron is nearly always the aligner joining a gene to a piece of a neighbour or of
@@ -142,15 +144,17 @@ def cut_nested(models: list, seq_order: dict, known: int, fetch) -> tuple:
     move another gene wholly into an intron, so genes are built and alignments cut until
     nothing changes; every round removes coding parts, so it ends. The first `known` models
     stay as they are. fetch(keys) gives the --aln lines of alignments (lift.alignments); one
-    whose lines are missing or do not fit is left alone.
+    whose lines are missing or do not fit is left alone. `origin` carries what was cut over
+    several calls: {alignment_key of a piece: (the whole alignment, its lines)}.
 
     Returns (models, alignments cut, alignments dropped); the last two are sets that name the
     alignments as they were read (lift.alignment_key).
     """
     from .lift import MINIPROT_OUTC, alignment_key, trim
     models = list(models)
+    origin = {} if origin is None else origin
     src: list = [None] * len(models)          # (alignment as read, its lines) of a model that
-    dropped: set = set()                      # is being cut, or False: it cannot be cut
+    cut, dropped = set(), set()               # is being cut, or False: it cannot be cut
     while True:
         loci, locus_of = build_loci(models, seq_order, known)
         spans: dict = {}
@@ -178,7 +182,9 @@ def cut_nested(models: list, seq_order: dict, known: int, fetch) -> tuple:
             if bad:
                 todo[i] = bad
         if not todo:
-            return models, {alignment_key(x[0]) for x in src if x}, dropped
+            return models, cut, dropped
+        for i in todo:
+            src[i] = src[i] or origin.get(alignment_key(models[i]))
         lines = fetch({alignment_key(models[i]) for i in todo if src[i] is None})
         gone = set()
         for i, bad in todo.items():
@@ -205,18 +211,21 @@ def cut_nested(models: list, seq_order: dict, known: int, fetch) -> tuple:
                 continue
             if best is not None and best.pend - best.pstart >= MINIPROT_OUTC * whole.plen:
                 models[i] = best
+                origin[alignment_key(best)] = src[i]
+                cut.add(alignment_key(whole))
             else:
                 gone.add(i)
                 dropped.add(alignment_key(whole))
+                cut.discard(alignment_key(whole))
         models = [m for i, m in enumerate(models) if i not in gone]
         src = [x for i, x in enumerate(src) if i not in gone]
 
 
-def make_genome(gid: str, seqs: list, models: list, known: int = 0, recut=()) -> Genome:
+def make_genome(gid: str, seqs: list, models: list, known: int = 0, recut=(), aside=()) -> Genome:
     seq_order = {name: i for i, (name, _) in enumerate(seqs)}
     loci, locus_of = build_loci(models, seq_order, known)
     return Genome(gid=gid, seqs=seqs, models=models, loci=loci, locus_of=locus_of,
-                  recut=frozenset(recut))
+                  recut=frozenset(recut), aside=tuple(aside))
 
 
 # ------------------------------------------------------------------ gene models as GFF3

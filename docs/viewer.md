@@ -94,13 +94,13 @@ phyloweave view results -o flc.html --genomes Athaliana,Brapa,Boleracea
 | Bundled example (4 genomes) | 996 | 1,365 | under 1 s | 0.2 MB | 0.2 s |
 | Maize alone | 37,240 | 8,088 | 2 s | 1.8 MB | 0.3 s |
 | 4 Aegilops genomes | 92,482 | 88,185 | 5 s | 4.3 MB | 0.5 s |
-| 11 Brassica genomes | 418,258 | 1,559,541 | 30 s | 29 MB | 2 s |
+| 11 Brassica genomes | 418,761 | 1,557,910 | 30 s | 29 MB | 2 s |
 
 Times are for Chrome on one core. In the Brassica file a 3-Mb view (6,700 genes in 11 rows) and a whole chromosome (32,000 genes) also open in about 2 s.
 
 A dropped GFF3 of 100,000 features (11 MB) is ready in under 1 s, and one of 1 million features (108 MB) in 9 s, using about 1 GB of memory.
 
-**Checked against the tables.** For *FLC* in the Brassica run with every copy open (52 rows), the 1,214 genes and 143 strong ribbons drawn are exactly the genes and gene pairs that the run's tables hold for those regions.
+**Checked against the tables.** For *FLC* in the Brassica run with every copy open (51 rows), the 1,178 genes and 134 strong ribbons drawn are exactly the genes and gene pairs that the run's tables hold for those regions.
 
 ## Limits
 

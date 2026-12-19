@@ -4,7 +4,7 @@ import gzip
 
 import pytest
 
-from phyloweave import (identity, ks, lift, loci, newick, orthogroups, paralogs, synteny, tree,
+from phyloweave import (copies, identity, ks, lift, loci, newick, orthogroups, paralogs, synteny, tree,
                         util)
 from phyloweave.plot import palette, short_names
 
@@ -296,6 +296,345 @@ def test_the_wider_search_does_not_bring_back_an_alignment_that_was_cut_or_dropp
         ("g_g000003", 13000, 13300, ["pX"]), ("g_g000004", 17000, 17300, ["pY"])]
 
 
+# ---------------------------------------------------------------- two copies in one alignment
+
+def _random_protein(rng, n):
+    return "M" + "".join(rng.choice("ACDEFGHIKLNPQRSTVWY") for _ in range(n - 1))
+
+
+def _gene_dna(rng, protein, lengths, change=0.0):
+    """A gene of `protein` in coding parts of the given numbers of residues, a share `change` of
+    the residues replaced. (sequence, coding parts on it, 0-based half-open)"""
+    from conftest import SYN
+    seq, exons, at = "", [], 0
+    for k, n in enumerate(lengths):
+        if k:
+            seq += "GTAAGT" + "".join(rng.choice("ACGT") for _ in range(80)) + "TTTTTTTTCTTTTGCAG"
+        res = [rng.choice("ACDEFGHIKLNPQRSTVWY") if rng.random() < change else a
+               for a in protein[at:at + n]]
+        exons.append((len(seq), len(seq) + 3 * n))
+        seq += "".join(rng.choice(SYN[a]) for a in res)
+        at += n
+    return seq + "TAA", exons
+
+
+def _joined_gene(strand, parts, change=0.1, score=1500, between=None, seed=11):
+    """Two copies of a gene 3 kb apart, the second with a share `change` of its residues changed,
+    and the alignment that takes its first two coding parts from one and its last two from the
+    other. `between`: which of the first copy's last two parts stay in the intron of that
+    alignment; the second copy's first two are then gone. (proteins, sequence, coding parts of both
+    copies with their stop codon, which miniprot counts in, the alignment)"""
+    import random
+    from conftest import revcomp
+    rng = random.Random(seed)
+    protein, dna = _random_protein(rng, 300), lambda n: "".join(rng.choice("ACGT") for _ in range(n))
+    one, a = _gene_dna(rng, protein, parts)
+    two, b = _gene_dna(rng, protein, parts, change)
+    left, gap = dna(1000), dna(3000)
+    seq = left + one + gap + two + dna(1000)
+    a = [(s + 1000, e + 1000) for s, e in a]
+    b = [(s + 4000 + len(one), e + 4000 + len(one)) for s, e in b]
+    if between is not None:
+        for s, e in [x for k, x in enumerate(a) if k > 1 and k not in between] + b[:2]:
+            seq = seq[:s] + dna(e - s) + seq[e:]
+    a[-1], b[-1] = (a[-1][0], a[-1][1] + 3), (b[-1][0], b[-1][1] + 3)
+    if strand == "-":
+        seq, n = revcomp(seq), len(seq)
+        a, b = [sorted((n - e, n - s) for s, e in x) for x in (a, b)]
+        exons = b[:2] + a[2:]
+    else:
+        exons = a[:2] + b[2:]
+    m = aligned("c1", exons, "pA", score, strand)[0]
+    return {"pA": protein}, {"c1": seq}, a, b, m
+
+
+def _reader(seqs):
+    return lambda spans: {(c, s, e): seqs[c][s:e] for c, s, e in spans}
+
+
+@pytest.mark.parametrize("strand", "+-")
+def test_an_alignment_across_two_copies_becomes_two_genes(strand):
+    proteins, seqs, a, b, m = _joined_gene(strand, (60, 90, 90, 60))
+    out, joined, spare, _ = copies.split_joined([m], {"c1": 0}, 0, proteins, _reader(seqs), 20000, 0.5, 2)
+    assert joined == {lift.alignment_key(m)} and spare == []
+    assert sorted(x.exons for x in out) == sorted([tuple(a), tuple(b)])
+    assert {(x.protein, x.strand, x.plen, x.pstart, x.pend) for x in out} == {("pA", strand, 300, 0, 300)}
+    first = max(out, key=lambda x: x.score)
+    assert first.exons == tuple(a) and first.identity == 1.0    # the better copy, read like any alignment
+    assert lift.translate(first.cds) == proteins["pA"] and first.ref == proteins["pA"].encode()
+
+
+def test_the_weaker_copy_is_set_aside_when_it_is_under_the_margin_of_the_search():
+    """The search that finds the genes keeps matches near the best of their protein; a copy split
+    off must pass the same margin, and is handed to the wider search otherwise."""
+    proteins, seqs, a, b, m = _joined_gene("+", (60, 90, 90, 60), change=0.25)
+    out, joined, spare, _ = copies.split_joined([m], {"c1": 0}, 0, proteins, _reader(seqs), 20000, 0.95, 2)
+    assert [x.exons for x in out] == [tuple(a)] and len(joined) == 1
+    assert [x.exons[1:3] for x, _ in spare] == [tuple(b[1:3])]
+
+
+def test_a_gene_with_a_long_intron_is_not_split():
+    proteins, seqs, a, b, m = _joined_gene("+", (60, 90, 90, 60), between=())
+    out, joined, spare, _ = copies.split_joined([m], {"c1": 0}, 0, proteins, _reader(seqs), 20000, 0.5, 2)
+    assert out == [m] and not joined and not spare
+
+
+def test_a_fragment_of_the_gene_in_its_intron_does_not_split_it():
+    proteins, seqs, a, b, m = _joined_gene("+", (60, 90, 100, 50), between=(3,))
+    out, joined, spare, _ = copies.split_joined([m], {"c1": 0}, 0, proteins, _reader(seqs), 20000, 0.5, 2)
+    assert out == [m] and not joined and not spare
+
+
+def test_known_genes_and_alternative_proteins_of_a_gene_are_not_tested():
+    proteins, seqs, a, b, m = _joined_gene("+", (60, 90, 90, 60))
+    read = []
+
+    def reader(spans):
+        read.extend(spans)
+        return _reader(seqs)(spans)
+    out, joined, _, _ = copies.split_joined([m], {"c1": 0}, 1, proteins, reader, 20000, 0.5, 2)
+    assert out == [m] and not joined and not read
+    better = model("c1", m.start, m.end, "pB", 9000)          # one coding part over the whole place
+    out, joined, _, _ = copies.split_joined([better, m], {"c1": 0}, 0, proteins, reader, 20000, 0.5, 2)
+    assert out == [better, m] and not joined
+
+
+def _settle(models, pairs, proteins, seqs, margin=0.5):
+    return copies.settle(models, {"c1": 0}, 0, fetcher(*pairs),
+                         (proteins, _reader(seqs), 20000, margin, 2))
+
+
+def test_copies_are_split_before_introns_are_cut():
+    """A gene of another kind between the two copies: cutting alone would keep half of one copy."""
+    proteins, seqs, a, b, m = _joined_gene("+", (60, 90, 90, 60))
+    far = aligned("c1", list(m.exons), "pA", 1500)
+    between = aligned("c1", [(3000, 3300)], "pB", 500)
+    models, joined, cut, dropped, aside = _settle([far[0], between[0]], [far, between], proteins, seqs)
+    assert (joined, cut, dropped, aside) == ({lift.alignment_key(far[0])}, set(), set(), [])
+    assert sorted(x.exons for x in models) == sorted([tuple(a), tuple(b), ((3000, 3300),)])
+    models, joined, cut, _, _ = copies.settle([far[0], between[0]], {"c1": 0}, 0, fetcher(far, between))
+    assert not joined and cut == {lift.alignment_key(far[0])}      # as version 1.5 built genes
+    assert models[0].exons == m.exons[2:]
+
+
+def test_what_is_left_of_a_cut_alignment_can_be_cut_again_later():
+    """Its --aln lines are those of the whole alignment, so a later call needs that one."""
+    far = aligned("c1", [(100, 700), (2000, 2300), (5000, 5090)], "pA", 600)
+    b, c = aligned("c1", [(3000, 3300)], "pB", 500), aligned("c1", [(1000, 1300)], "pC", 500)
+    origin, order = {}, {"c1": 0}
+    models, cut, _ = loci.cut_nested([far[0], b[0]], order, 0, fetcher(far, b), origin)
+    assert models[0].exons == ((100, 700), (2000, 2300)) and cut == {lift.alignment_key(far[0])}
+    models, cut, _ = loci.cut_nested(models + [c[0]], order, 0, lambda keys: {}, origin)
+    assert models[0].exons == ((100, 700),) and cut == {lift.alignment_key(far[0])}
+
+
+def test_the_wider_search_takes_the_copies_set_aside_and_splits_its_own_alignments():
+    proteins, seqs, a, b, m = _joined_gene("+", (60, 90, 90, 60), change=0.25)
+    pair, split = aligned("c1", list(m.exons), "pA", 1500), (proteins, _reader(seqs), 20000, 0.5, 2)
+    models, joined, cut, dropped, aside = _settle([m], [pair], proteins, seqs, margin=0.95)
+    g = loci.make_genome("g", [("c1", len(seqs["c1"]))], models, recut=joined, aside=aside)
+    assert [(l.start, l.end) for l in g.loci] == [(a[0][0], a[-1][1])]
+    wide = paralogs.widen(g, [m], fetcher(pair), split)            # finds the joined one again
+    assert [(wide.gene_name(l.idx), l.start) for l in wide.loci] == [
+        ("g_g000001", a[0][0]), ("g_d000001", aside[0][0].start)]
+    other = aligned("c1", [(1, 100)], "pZ", 100)                   # a main search that missed pA
+    g = loci.make_genome("g", [("c1", len(seqs["c1"]))], [other[0]])
+    wide = paralogs.widen(g, [m], fetcher(pair), split)
+    assert [wide.gene_name(l.idx) for l in wide.loci] == ["g_g000001", "g_d000001", "g_d000002"]
+
+
+def test_genes_are_split_on_the_genome_file_itself(tmp_path):
+    """Through the function of the pipeline: GFF (1-based, closed) and gzipped genome in, tables out."""
+    from phyloweave import pipeline
+    proteins, seqs, a, b, m = _joined_gene("-", (60, 90, 90, 60))
+    atn, ata, aqa = aligned("c1", list(m.exons), "pA", 1500, "-")[1]
+    s, e, n = m.start, m.end, len(seqs["c1"])
+    tag = "ID=MP1;Rank=1;Identity=1.0000;Positive=1.0000;Target=pA 1 300"
+    (tmp_path / "g.gff").write_text("\n".join(
+        [f"##PAF\tpA\t300\t0\t300\t-\tc1\t{n}\t{s}\t{e}\t900\t900\t0\tAS:i:1500\tfs:i:0\tst:i:0",
+         f"##ATN\t{atn}", f"##ATA\t{ata}", f"##AQA\t{aqa}", f"c1\tminiprot\tmRNA\t{s + 1}\t{e}\t1500\t-\t.\t{tag}"]
+        + [f"c1\tminiprot\tCDS\t{x + 1}\t{y}\t.\t-\t0\tParent=MP1" for x, y in reversed(m.exons)]) + "\n")
+    with gzip.open(tmp_path / "g.fa.gz", "wt") as fh:
+        fh.write(f">c1\n{util.wrap(seqs['c1'])}\n")
+    (tmp_path / "p.faa").write_text(f">pA\n{proteins['pA']}\n")
+    (tmp_path / "sizes").write_text(f"c1\t{n}\n")
+    out = pipeline._build_genome(("g", str(tmp_path / "sizes"), str(tmp_path / "g.gff"), str(tmp_path / "g.pkl"),
+                                  str(tmp_path), True, (str(tmp_path / "g.fa.gz"), str(tmp_path / "p.faa"), 2)))
+    assert out[3:] == (1, 1, 1, {"alignments_cut": 0, "alignments_dropped": 0, "alignments_split": 1})
+    rows = [r.split("\t") for r in (tmp_path / "genes" / "g.genes.tsv").read_text().splitlines()[1:]]
+    assert [r[:6] for r in rows] == [["g_g000001", "c1", str(a[0][0]), str(a[-1][1]), "-", "pA"]]
+    g = loci.Genome.load(str(tmp_path / "g.pkl"))                  # the weaker copy waits for the wider search
+    assert [x.start for x, _ in g.aside] == [b[0][0]] and g.recut == {lift.alignment_key(m)}
+    # the same file as the wider search of a genome whose main search missed the gene
+    loci.make_genome("g", [("c1", n)], []).save(str(tmp_path / "none.pkl"))
+    found = []
+    for split in (None, (str(tmp_path / "g.fa.gz"), str(tmp_path / "p.faa"))):
+        paralogs.analyze(("g", str(tmp_path / "none.pkl"), str(tmp_path / "g.gff"), str(tmp_path / "dup"),
+                          str(tmp_path / "work"), 2, True, split))
+        found.append([r.split("\t")[:4] for r in (tmp_path / "dup.genes.tsv").read_text().splitlines()[1:]])
+    (s1, e1), (s2, e2) = sorted((x[0][0], x[-1][1]) for x in (a, b))
+    assert found[0] == [["g_d000001", "c1", str(m.start), str(m.end)]]
+    assert found[1] == [["g_d000001", "c1", str(s1), str(e1)], ["g_d000002", "c1", str(s2), str(e2)]]
+
+
+def _split(models, proteins, seqs, margin=0.5, known=0, read=None):
+    return copies.split_joined(models, {"c1": 0}, known, proteins, read or _reader(seqs), 20000, margin, 2)
+
+
+@pytest.mark.parametrize("strand", "+-")
+def test_the_copy_in_the_intron_must_hold_half_of_one_side_of_the_protein(strand):
+    """The intron keeps residues 230-300 only: under half of either side (0-90 and 90-300), though
+    the two placements cover half of the protein each, lie apart and score more together."""
+    proteins, seqs, a, b, m = _joined_gene(strand, (30, 60, 140, 70), between=(3,))
+    assert _split([m], proteins, seqs)[0] == [m]
+    proteins, seqs, a, b, m = _joined_gene(strand, (30, 60, 70, 140), between=(3,))    # 160-300: over half
+    assert len(_split([m], proteins, seqs)[0]) == 2
+
+
+def test_both_copies_cover_half_of_the_protein_and_score_more_than_the_joined_alignment():
+    proteins, seqs, a, b, m = _joined_gene("+", (90, 90, 60, 60), between=(2, 3))     # the second: 120 of 300
+    assert _split([m], proteins, seqs)[0] == [m]
+    proteins, seqs, a, b, m = _joined_gene("+", (60, 90, 90, 60), score=1_000_000)
+    assert _split([m], proteins, seqs)[0] == [m]
+
+
+def test_a_copy_on_the_other_strand_does_not_count():
+    from conftest import revcomp
+    proteins, seqs, a, b, m = _joined_gene("+", (60, 90, 90, 60), between=())
+    whole = _joined_gene("+", (60, 90, 90, 60))
+    gene = whole[1]["c1"][whole[2][0][0]:whole[2][-1][1]]
+    seq = seqs["c1"]
+    at = a[-1][1] + 200
+    put = lambda dna: {"c1": seq[:at] + dna + seq[at + len(gene):]}
+    assert at + len(gene) < b[0][0]
+    assert _split([m], proteins, put(revcomp(gene)))[0] == [m]
+    assert len(_split([m], proteins, put(gene))[0]) == 2             # the same copy on the gene's strand
+
+
+def _array(n, gap=2500):
+    """n equal copies of a gene in a row: (proteins, sequence, coding parts of each)."""
+    import random
+    rng = random.Random(5)
+    protein, dna = _random_protein(rng, 300), lambda k: "".join(rng.choice("ACGT") for _ in range(k))
+    seq, parts = dna(1000), []
+    for k in range(n):
+        one, ex = _gene_dna(rng, protein, (60, 60, 60, 60, 60), 0.03 * k)
+        ex[-1] = (ex[-1][0], ex[-1][1] + 3)
+        parts.append([(s + len(seq), e + len(seq)) for s, e in ex])
+        seq += one + dna(gap)
+    return {"pA": protein}, {"c1": seq}, parts
+
+
+def test_a_single_copy_in_the_intron_is_not_made_into_two():
+    """The joined alignment has 120 residues on each side of one whole copy. Both placements take
+    that copy: there is one gene here, not two."""
+    proteins, seqs, p = _array(3)
+    seq = seqs["c1"]
+    for s, e in p[0][2:] + p[2][:3]:
+        seq = seq[:s] + "A" * (e - s) + seq[e:]
+    m = aligned("c1", p[0][:2] + p[2][3:], "pA", 1000)[0]
+    m = dataclasses.replace(m, plen=300, pend=300)
+    assert _split([m], proteins, {"c1": seq})[0] == [m]
+
+
+def test_a_third_copy_between_the_two_does_not_hide_them():
+    proteins, seqs, p = _array(3)
+    m = aligned("c1", p[0][:2] + p[2][2:], "pA", 1400)[0]
+    out = _split([m], proteins, seqs)[0]
+    assert len(out) == 2 and {x.exons for x in out} < {tuple(x) for x in p}
+
+
+def test_the_best_copy_is_kept_whatever_it_is_paired_with():
+    """Copy 2 is the perfect one; copies 1 and 3 have lost a part each. The pair of the two best
+    scores that leaves copy 2 out, or one that gives it a partner it overlaps, is not taken."""
+    proteins, seqs, p = _array(3)
+    good = seqs["c1"][p[0][0][0]:p[0][-1][1]]                       # _array makes copy 1 the perfect one
+    seq = seqs["c1"][:p[1][0][0]] + good + seqs["c1"][p[1][-1][1]:]
+    s, e = p[0][4]
+    seq = seq[:s] + "A" * (e - s) + seq[e:]
+    m = aligned("c1", p[0][:2] + p[2][2:], "pA", 1400)[0]
+    out = _split([m], proteins, {"c1": seq})[0]
+    assert max(out, key=lambda x: x.score).exons == tuple(p[1])
+
+
+def test_short_first_and_last_parts_of_the_copies_are_kept():
+    """13 residues at either end; a search that lists weak matches as well can leave them out."""
+    for strand in "+-":
+        for seed in (1, 5):
+            proteins, seqs, a, b, m = _joined_gene(strand, (13, 137, 137, 13), seed=seed)
+            assert {x.exons for x in _split([m], proteins, seqs)[0]} == {tuple(a), tuple(b)}
+
+
+def test_every_joined_alignment_of_a_gene_is_split_and_the_genome_is_read_once():
+    proteins, seqs, a, b, m = _joined_gene("+", (60, 90, 90, 60))
+    proteins["pB"] = proteins["pA"]
+    second, reads = dataclasses.replace(m, protein="pB", score=1490), []
+
+    def read(spans):
+        reads.append(spans)
+        return _reader(seqs)(spans)
+    out, joined, _, _ = _split([m, second], proteins, seqs, read=read)
+    assert len(joined) == 2 and len(reads) == 1
+    assert sorted((x.protein, x.exons) for x in out) == sorted(
+        (p, tuple(x)) for p in ("pA", "pB") for x in (a, b))
+
+
+def test_the_margin_is_taken_against_alignments_that_are_not_joined_themselves():
+    """The second pA alignment owes its score to joining two copies; it is hidden behind pB."""
+    proteins, seqs, a, b, m = _joined_gene("+", (60, 90, 90, 60), change=0.03)
+    hidden = dataclasses.replace(m, seq="c2", score=3000)
+    front = dataclasses.replace(m, seq="c2", score=4000, protein="pB")
+    out, joined, aside, _ = _split([m, hidden, front], proteins, seqs, margin=0.9)     # pB has no sequence
+    assert not aside and {x.exons for x in out if x.seq == "c1"} == {tuple(a), tuple(b)}
+
+
+def test_introns_too_short_for_a_second_copy_are_not_tested():
+    m = aligned("c1", [(0, 90), (1000, 1810)], "pA", 900)[0]          # 30 and 270 residues of 300
+    assert copies._long_introns(m) == [(90, 1000, 90, 810)]           # 360 bases needed (half less 30), 910 there
+    m = aligned("c1", [(0, 90), (440, 1250)], "pA", 900)[0]
+    assert copies._long_introns(m) == []                              # 350 there
+    assert [copies.max_intron(n) for n in (10**6, 10**8, 10**10)] == [10000, 36001, 300000]
+
+
+def test_a_copy_split_off_is_cut_at_a_gene_in_its_own_intron():
+    """Its --aln lines come from the splitting, not from the miniprot file."""
+    proteins, seqs, a, b, m = _joined_gene("+", (60, 90, 90, 60))
+    far, tiny = aligned("c1", list(m.exons), "pA", 1500), aligned("c1", [(a[0][1] + 5, a[0][1] + 95)], "pT", 90)
+    models, joined, cut, _, _ = _settle([far[0], tiny[0]], [far, tiny], proteins, seqs)
+    assert len(joined) == len(cut) == 1
+    assert sorted(x.exons for x in models if x.protein == "pA") == [tuple(a[1:]), tuple(b)]
+
+
+def test_an_alignment_that_comes_to_the_front_after_a_cut_is_split_too():
+    """pX lies over the first copy and reaches on across pD. Cut there, it scores less than the
+    joined alignment of pA, which then represents the gene."""
+    proteins, seqs, a, b, m = _joined_gene("+", (60, 90, 90, 60))
+    far = aligned("c1", list(m.exons), "pA", 1500)
+    x = aligned("c1", [a[0], a[1], (9000, 9330)], "pX", 1800)
+    d = aligned("c1", [(7600, 7900)], "pD", 400)
+    models, joined, cut, _, _ = _settle([far[0], x[0], d[0]], [far, x, d], proteins, seqs)
+    assert joined == {lift.alignment_key(far[0])} and cut == {lift.alignment_key(x[0])}
+    assert {tuple(a), tuple(b)} <= {y.exons for y in models}
+
+
+def test_copies_set_aside_pass_the_margin_of_the_wider_search_and_its_cut():
+    whole = aligned("c1", [(100, 1000)], "pA", 1000)
+    weak = aligned("c1", [(3000, 3900)], "pA", 490)
+    good = aligned("c1", [(5000, 5600), (8000, 8300)], "pA", 510)
+    inside = aligned("c1", [(6500, 6800)], "pB", 300)
+    g = loci.make_genome("g", [("c1", 20000)], [whole[0]], aside=[weak, good])
+    wide = paralogs.widen(g, [inside[0]], fetcher(inside))
+    assert [(wide.gene_name(l.idx), l.start, l.end) for l in wide.loci] == [
+        ("g_g000001", 100, 1000), ("g_d000001", 5000, 5600), ("g_d000002", 6500, 6800)]
+
+
+def test_genome_spans_are_read_zero_based_half_open(tmp_path):
+    with gzip.open(tmp_path / "g.fa.gz", "wt") as fh:
+        fh.write(">c1 x\nACGTAC\nGTTT\n>c2\nGGGCCC\n")
+    got = copies.read_spans(str(tmp_path / "g.fa.gz"), {("c1", 4, 8), ("c1", 5, 10), ("c2", 0, 3)})
+    assert got == {("c1", 4, 8): "ACGT", ("c1", 5, 10): "CGTTT", ("c2", 0, 3): "GGG"}
+
+
 MINIPROT_GFF = """##gff-version 3
 ##PAF\tpA\t130\t0\t130\t+\tc1\t20000\t100\t5090\t390\t390\t0\tAS:i:600\tms:i:600\tnp:i:130\tfs:i:0\tst:i:0\tda:i:0\tdo:i:0\tcg:Z:130M\tcs:Z::130
 ##ATN\t{atn_a}
@@ -327,8 +666,8 @@ def test_genes_built_from_a_miniprot_file_have_no_intron_that_holds_a_gene(tmp_p
     key = ("pA", "c1", 100, 5090, "+")
     assert lift.alignments(str(gff), {key}) == {key: a}
     out = pipeline._build_genome(("g", str(tmp_path / "sizes"), str(gff), str(tmp_path / "g.pkl"),
-                                  str(tmp_path), True))
-    assert out == ("g", 20000, 1, 2, 2, 2, 1, 0)       # ..., genes, intact genes, cut, dropped
+                                  str(tmp_path), True, None))
+    assert out == ("g", 20000, 1, 2, 2, 2, {"alignments_cut": 1, "alignments_dropped": 0})
     assert loci.Genome.load(str(tmp_path / "g.pkl")).recut == {key}
     rows = [r.split("\t") for r in (tmp_path / "genes" / "g.genes.tsv").read_text().splitlines()[1:]]
     assert [r[:8] for r in rows] == [
@@ -339,8 +678,8 @@ def test_genes_built_from_a_miniprot_file_have_no_intron_that_holds_a_gene(tmp_p
     assert cds == [["101", "400"], ["2001", "2300"]]
     # in an output directory begun before the rule, genes are built as they were then
     out = pipeline._build_genome(("g", str(tmp_path / "sizes"), str(gff), str(tmp_path / "g.pkl"),
-                                  str(tmp_path), False))
-    assert out == ("g", 20000, 1, 2, 2, 2, None, None)
+                                  str(tmp_path), False, None))
+    assert out == ("g", 20000, 1, 2, 2, 2, {})
     rows = [r.split("\t") for r in (tmp_path / "genes" / "g.genes.tsv").read_text().splitlines()[1:]]
     assert [r[:4] for r in rows] == [["g_g000001", "c1", "100", "5090"], ["g_g000002", "c1", "2000", "2300"]]
 

@@ -773,23 +773,28 @@ def test_rerun_of_an_older_run_adds_the_gff3(finished_run, dataset, tmp_path):
     assert os.path.getmtime(out / "work" / "miniprot" / "B.gff") == stamp
 
 
-def test_a_run_begun_before_introns_were_cut_keeps_its_way_of_building_genes(finished_run, dataset,
-                                                                            tmp_path, capsys):
-    """Genes of one output directory are all built the same way: a directory from before 1.5
-    goes on without the cut, also for a genome whose genes are built now."""
+@pytest.mark.parametrize("missing, said", [
+    (("alignments_split", "alignments_cut", "alignments_dropped"), "before version 1.5"),   # as 1.4 wrote it
+    (("alignments_split",), "before version 1.6")])                                          # as 1.5 did
+def test_a_run_of_an_older_version_keeps_its_way_of_building_genes(finished_run, dataset, tmp_path,
+                                                                   capsys, missing, said):
+    """Genes of one output directory are all built the same way: an older directory goes on
+    without the rules that came later, also for a genome whose genes are built now."""
     import json
     import shutil
     out = tmp_path / "older"
     shutil.copytree(finished_run, out)
     stats_path = out / "work" / "genes" / "stats.json"
     stats = json.loads(stats_path.read_text())
-    assert all(s["alignments_cut"] == 0 for s in stats.values())       # the rule ran, nothing to cut
-    for s in stats.values():
-        del s["alignments_cut"], s["alignments_dropped"]               # as 1.4 wrote the file
+    assert all(s["alignments_cut"] == s["alignments_split"] == 0 for s in stats.values())
+    for s in stats.values():                                           # the rules ran, nothing to do
+        for key in missing:
+            del s[key]
     del stats["B"]                                                     # B's genes are built again
     stats_path.write_text(json.dumps(stats))
     before = genes_at(finished_run, "B")
     _run(dataset, out, "ABCDO", "--outgroup", "O", "--identity")
-    assert "alignments_cut" not in json.loads(stats_path.read_text())["B"]
+    new = json.loads(stats_path.read_text())["B"]
+    assert not set(missing) & set(new) and ("alignments_cut" in new) == (len(missing) == 1)
     assert genes_at(out, "B") == before
-    assert "before version 1.5" in capsys.readouterr().err
+    assert said in capsys.readouterr().err
