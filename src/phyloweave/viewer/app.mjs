@@ -140,6 +140,14 @@ async function describe(sel) {
   if (g.prots.length) parts.push(el("span", {}, "matches " + g.prots.slice(0, 4).join(", ") + (g.prots.length > 4 ? ` and ${g.prots.length - 4} more` : "")));
   parts.push(el("span", {}, `${formatRegion(g.seq, g.start, g.end)} (${g.strand})`));
   parts.push(el("span", {}, KIND_NAME[g.kind] ?? ""));
+  if (!g.prots.length) {
+    // a gene of the duplicated-genes step only: it has copies in its own genome and, by the way
+    // it was found, none recorded elsewhere, so no ribbon leads from it to another genome
+    const label = run.genome(sel.gid).label, own = (await run.partners(sel.gid, sel.gid)).get(sel.i) ?? [];
+    const copies = own.slice(0, 3).map(p => { const o = run.gene(sel.gid, p.i); return `${o.name} (${o.seq}${p.ks != null ? `, Ks ${p.ks.toFixed(2)}` : ""})`; });
+    parts.push(el("span", {}, `found only when ${label} was compared with itself, so it has no partner in another genome` +
+                              (copies.length ? `; cop${own.length > 1 ? "ies" : "y"} in ${label}: ${copies.join(", ")}${own.length > 3 ? ` and ${own.length - 3} more` : ""}` : "")));
+  }
   if (top && sel.t != null) {
     const pairs = (await run.partners(sel.gid, top.genome)).get(sel.i) ?? [], p = pairs.find(x => x.i === sel.t);
     if (p && p.ks != null && sel.gid !== top.genome) parts.push(el("span", {}, `Ks ${p.ks.toFixed(2)} to ${run.genome(top.genome).label}`));

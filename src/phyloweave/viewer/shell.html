@@ -33,7 +33,10 @@
 </form>
 <div id="pw-msg" class="msg" hidden></div>
 <div class="main">
-  <section class="sheet" id="pw-sheet" aria-label="Figure"><div id="pw-fig"></div></section>
+  <div class="stage">
+    <section class="sheet" id="pw-sheet" aria-label="Figure"><div id="pw-fig"></div></section>
+    <div id="pw-info" class="info" aria-live="polite"></div>
+  </div>
   <aside class="side">
     <section><h2>Genomes and rows</h2><div id="pw-rows"></div></section>
     <section><h2>Selected gene</h2><div id="pw-gene"><p class="dim">Click a gene.</p></div></section>
@@ -46,7 +49,6 @@
       <span class="row"><button type="button" id="pw-copy">Copy</button><button type="button" id="pw-apply">Redraw from code</button></span></section>
   </aside>
 </div>
-<div id="pw-info" class="info" aria-live="polite"></div>
 <details class="about"><summary>About this file</summary><div id="pw-about"></div></details>
 <main id="pw-wait">
 <p>This file holds the genes and syntenic gene pairs of one PhyloWeave run. It needs JavaScript, in a

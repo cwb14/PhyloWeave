@@ -103,3 +103,15 @@ test("partners are the genes the tables pair, with Ks or none", async () => {
   assert.equal(name("A", aa.get(a)[0].i), "A_d000001");
   assert.equal((await run.partners("B", "B")).size, 0);
 });
+
+test("a long gene that starts far to the left and reaches into a stretch is one of its genes", async () => {
+  // gene 0 runs from 1,000 to 30,000 and spans the short genes 1 to 4; gene 5 lies beyond it
+  const genes = [{ start: 1000, end: 30000 }, { start: 2000, end: 2600 }, { start: 5000, end: 5600 }, { start: 9000, end: 9600 },
+                 { start: 26000, end: 26600 }, { start: 31000, end: 31600 }];
+  const run = await makeRun({ genomes: { A: { chr1: genes } } });
+  const held = (start, end) => { const w = run.window("A", "chr1", start, end, 0); return [w.i0, w.i1]; };
+  assert.deepEqual(held(20000, 27000), [0, 4]);          // the long gene and gene 4; 1 to 3 lie between them in order
+  assert.deepEqual(held(29000, 32000), [0, 5]);          // only the long gene's end and gene 5 are in the stretch
+  assert.deepEqual(held(30000, 32000), [5, 5]);          // half-open: the long gene ends at 30,000
+  assert.deepEqual(held(100, 900), [0, -1]);             // before every gene
+});

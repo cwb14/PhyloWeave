@@ -29,12 +29,13 @@ Each genome is drawn as one row: its region with the most genes matching the top
 - Click a gene to select it: the rows line up on its copies and the line under the figure gives its name, proteins, position, kind, Ks and number of copies per genome. Double-click a gene to search it, which puts its genome on top.
 - Drag to pan. Zoom with the buttons or Ctrl/⌘ and the mouse wheel. **Update rows** chooses the rows again for what the top row now shows.
 
-Zoomed in, genes show their coding exons. Zoomed out far enough, every gene is a tick and every syntenic block is one band, so a whole chromosome can be viewed.
+Zoomed in, genes show their coding exons. Zoomed out far enough, every gene is a tick and every syntenic block is one band, so a whole chromosome can be viewed. The whole figure switches at once, when the top row shows more than 60 genes too narrow for arrows.
 
 ## Reading the figure
 
 - **Gene color.** *Order in the top row* gives each top-row gene a color along a ramp that runs from the left to the right edge of the top row as shown, and every gene in the other rows the color of the top-row gene it goes with. Gray genes go with no gene of the top row as shown. *Ks to the top row* and *Kind of duplicate* (syntenic, tandem, dispersed, single) are the other choices.
 - **Black** is the selected gene and its copies.
+- **Genes named `_d`** (`Brapa_d000123`) were found only when a genome was compared with itself, in the duplicated-genes step. They have copies in their own genome (open them with `+1 copy`) and no partner in another genome, so no ribbon leads from them to another genome. The line under the figure says so and names the copies.
 - **Ribbons** join genes in neighboring rows. A strong ribbon is a gene pair in PhyloWeave's tables. A faint ribbon joins two genes that PhyloWeave did not pair with each other but that both go with the same gene of the top row.
 - **A crossed ribbon** joins two genes that point in opposite directions as drawn, so the gene is inverted in one of the two rows.
 - **The line of a row** runs as far as its sequence does, so a row that stops short of the edge has reached the end of its chromosome or contig.

@@ -38,7 +38,8 @@ button.small{padding:0 6px;font-size:12px;line-height:20px}
 .msg,.error{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:4px;padding:7px 12px;display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
 .error{border-left-color:var(--warn);color:var(--warn)}
 .main{display:flex;gap:12px;align-items:flex-start}
-.sheet{flex:1;min-width:0;background:#fff;border:1px solid var(--line);border-radius:6px;padding:8px;overflow-x:auto}
+.stage{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px}
+.sheet{background:#fff;border:1px solid var(--line);border-radius:6px;padding:8px;overflow-x:auto}
 #pw-fig svg{display:block;width:100%;min-width:640px;height:auto;cursor:grab;touch-action:pan-y;user-select:none;-webkit-user-select:none}
 #pw-fig svg.drag{cursor:grabbing}
 #pw-fig [data-id],#pw-fig [data-node]{cursor:pointer}
@@ -56,5 +57,5 @@ input[type=color]{width:26px;height:22px;padding:0;border:1px solid var(--line);
 .about{color:var(--muted);font-size:12px}
 .about ul{margin:6px 0;padding-left:18px}
 body.drop .sheet{outline:3px dashed var(--accent);outline-offset:-3px}
-@media (max-width: 900px){ .main{flex-direction:column} .side{width:100%} }
+@media (max-width: 900px){ .main{flex-direction:column} .stage,.side{width:100%} }
 @media (prefers-reduced-motion: reduce){*{transition:none!important}}

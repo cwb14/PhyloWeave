@@ -181,10 +181,11 @@ export async function figure(view, run) {
       const ends = bp ? [xBp(0), xBp(g.seqs[g.seqIndex.get(row.seq)][1])]
         : i1 >= i0 ? [i0 > lo ? -dir * 1e9 : xK(i0) - dir * reach, i1 < hi - 1 ? dir * 1e9 : xK(i1) + dir * reach] : null;
       const along = ends && [cap(Math.min(...ends)), cap(Math.max(...ends))];
-      // zoomed out: when most genes of a row are too narrow for an arrow, each is drawn as a tick
+      // zoomed out: when most genes of the top row are too narrow for an arrow, every gene of the
+      // figure is drawn as a tick. The top row decides for all rows, so one figure has one look.
       let narrow = 0;
       for (const v of geo.values()) if (v.x1 - v.x0 < TICK) narrow++;
-      const ticky = geo.size > 60 && narrow > geo.size / 2;
+      const ticky = drawn.length ? drawn[0].ticky : geo.size > 60 && narrow > geo.size / 2;
       // names to write above this row's genes, each on the lowest level where it has room
       const tags = [], levels = [];
       for (const [i, v] of geo) {
@@ -215,7 +216,7 @@ export async function figure(view, run) {
       }
       if (below) below += T_TOP - H / 2 - 0.8 - T_GAP + 1;      // so that ribbons start to curve just under the last track row
       drawn.push({ row, grp, g, c, y, i0, i1, geo, xBp, xAt, dir, along, blocks, below, tags, ticky, first: row === grp.shown[0] });
-      fig.rows.push({ genome: row.genome, seq: row.seq, i0, i1, dir, y, via: row.via, below, row: view.rows.indexOf(row) });
+      fig.rows.push({ genome: row.genome, seq: row.seq, i0, i1, dir, y, via: row.via, below, row: view.rows.indexOf(row), from, to });
       y += PITCH + below;
     }
   }
@@ -228,16 +229,18 @@ export async function figure(view, run) {
   // the ramp runs over the stretch of the top row that is on screen, so it keeps its meaning
   // after panning and zooming; a gene whose gene lies off the page takes the color of that edge
   const seen = drawn[0] && drawn[0].i1 >= drawn[0].i0 ? drawn[0] : top, span = Math.max(1, seen.i1 - seen.i0);
-  const colorOf = (d, i, v) => {
-    const mine = view.labels[d.c.name[i]]?.color;
-    if (mine) return mine;
+  // the color a gene has by the "Color genes by" rule alone: a band of many genes takes this one,
+  // so that selecting or coloring one gene never recolors the band of its whole block
+  const plainOf = (d, i, v) => {
     if (view.color === "kind") return KIND[d.c.kind[i]] ?? GRAY;
-    if (v.a && focal != null && v.a.t === focal) return INK;
     const shade = d.ticky ? x => Math.round(Math.max(0, Math.min(1, x)) * (SHADES - 1)) / (SHADES - 1) : x => x;
     if (view.color === "ks") return d.row.via === "top" ? NEUTRAL : v.a && v.a.direct && v.a.ks != null ? ramp(VIRIDIS, shade(v.a.ks / ksMax)) : GRAY;
     return v.a ? ramp(RAMP, shade((v.a.t - seen.i0) / span)) : GRAY;
   };
-  for (const d of drawn) for (const [i, v] of d.geo) v.fill = colorOf(d, i, v);
+  for (const d of drawn) for (const [i, v] of d.geo) {
+    v.plain = plainOf(d, i, v);
+    v.fill = view.labels[d.c.name[i]]?.color ?? (view.color !== "kind" && v.a && focal != null && v.a.t === focal ? INK : v.plain);
+  }
 
   // ---- ribbons between neighboring rows (under the genes)
   for (let k = 0; k + 1 < drawn.length; k++) {
@@ -272,7 +275,7 @@ export async function figure(view, run) {
       const cov = s.reduce((n, _, m) => n + (mid(ga[m]) - ma) * (mid(gb[m]) - mb), 0);
       const twist = s.length > 1 && cov !== 0 ? cov < 0 : ga[0].fwd !== gb[0].fwd;
       const a0 = Math.min(...ga.map(v => v.x0)), a1 = Math.max(...ga.map(v => v.x1)), b0 = Math.min(...gb.map(v => v.x0)), b1 = Math.max(...gb.map(v => v.x1));
-      const middle = ga[s.length >> 1], fill = kind ? "#9aa1aa" : middle.fill === GRAY ? gb[s.length >> 1].fill : middle.fill, fo = s[0].direct ? 0.32 : 0.14;
+      const middle = ga[s.length >> 1], fill = kind ? "#9aa1aa" : middle.plain === GRAY ? gb[s.length >> 1].plain : middle.plain, fo = s[0].direct ? 0.32 : 0.14;
       const tip = `${s.length.toLocaleString("en-US")} gene pair${s.length > 1 ? "s" : ""}` + (block ? ` \u00b7 syntenic block ${block}` : "");
       if (A.below) inside.push({ t: "path", stem: true, y0: y1, y1: yb, d: box(a0, a1, y1, yb), fill, fo: fo * 0.3 });
       inside.push({ t: "path", band: true, direct: s[0].direct, block, n: s.length, twist, rows, y0: yb, y1: y2, fill, fo, tip, d: link(a0, a1, twist ? b1 : b0, twist ? b0 : b1) });

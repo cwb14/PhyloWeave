@@ -115,7 +115,7 @@ Standardizing is meant for genomes whose chromosomes correspond one-to-one to th
 
 **Which top-row gene a gene goes with.** Its syntenic partner among the top row's genes on screen; with several, the nearest to the middle. Without one, the partner of one of its own syntenic duplicates. This sets the gene's color (the color ramp runs over the stretch of the top row on screen, so it is rescaled by panning and zooming), and two genes in neighboring rows that go with the same top-row gene are joined by a faint ribbon. Strong ribbons are gene pairs straight from `synteny/` (two genomes) or `duplicates/` (one genome).
 
-**Zoomed out.** A row with more than 60 genes, most of them narrower than 1.4 pt, is drawn as ticks, one per gene. Between two rows of which one is in ticks, the gene pairs of one block (`block` in the tables) are drawn as one band; pairs outside blocks are joined while they stay within 20 genes in both rows. Both thresholds are drawing choices. A track with more than 300 features narrower than 0.5 pt on screen is drawn the same way: those features become thin marks, one per feature, with marks on the same spot drawn once.
+**Zoomed out.** When the top row shows more than 60 genes, most of them narrower than 1.4 pt, every row is drawn as ticks, one per gene, and the gene pairs of one block (`block` in the tables) are drawn as one band; pairs outside blocks are joined while they stay within 20 genes in both rows. A band takes the color of its middle gene pair; the selected gene keeps its own black ribbon on top of the bands. Both thresholds are drawing choices. A track with more than 300 features narrower than 0.5 pt on screen is drawn the same way: those features become thin marks, one per feature, with marks on the same spot drawn once.
 
 **Tracks** are read in the browser. BED is taken as 0-based, half-open and GFF3 as 1-based, inclusive. A BED color of `0` or `0,0,0` is read as no color, since that is what tools write when none was set.
 
@@ -193,7 +193,7 @@ Each step writes its results once and reuses them when the same command is run a
 | `--standardize`: reversed | > 50% of syntenic bases run the other way | Majority rule. |
 | Viewer: genes beside a searched gene | 20 on each side | The chaining distance: far enough to see the block the gene sits in. |
 | Viewer: a region becomes a row | partners within 20 genes, ≥ 4 matching genes | The chaining distance and block size above. |
-| Viewer: ticks and bands | > 60 genes in a row, most under 1.4 pt wide | A drawing choice: below that width an arrow no longer shows its direction. |
+| Viewer: ticks and bands | > 60 genes in the top row, most under 1.4 pt wide | A drawing choice: below that width an arrow no longer shows its direction. |
 | Viewer: track features as marks | > 300 features under 0.5 pt wide | A drawing choice: below that width a feature is thinner than the thinnest line that prints. |
 
 ## Checks and run times

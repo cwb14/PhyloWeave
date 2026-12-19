@@ -82,9 +82,12 @@ export class Run {
       g.cols = c;
       g.seqs.forEach(([name], i) => { g.seqIndex.set(name, i); g.ranges.push([0, 0]); });
       let at = 0;
+      // Gene models can overlap (a long one may span several short ones), so "the first gene
+      // that reaches past x" needs the farthest end among each gene and those before it.
+      g.reach = new Float64Array(c.seq.length);
       for (let s = 0; s < g.seqs.length; s++) {     // genes are sorted by sequence, then start
         const lo = at;
-        while (at < c.seq.length && c.seq[at] === s) at++;
+        for (; at < c.seq.length && c.seq[at] === s; at++) g.reach[at] = Math.max(c.end[at], at > lo ? g.reach[at - 1] : 0);
         g.ranges[s] = [lo, at];
       }
       for (let i = 0; i < c.name.length; i++) {
@@ -161,8 +164,8 @@ export class Run {
     if (lo === hi) return { genome: gid, seq, i0: lo, i1: lo - 1, mark: { start, end },
                             message: `PhyloWeave found no gene on ${seq}.` };
     const firstFrom = x => { let a = lo, b = hi; while (a < b) { const m = (a + b) >> 1; if (c.start[m] < x) a = m + 1; else b = m; } return a; };
-    let i0 = firstFrom(start);
-    while (i0 > lo && c.end[i0 - 1] > start) i0--;
+    let i0 = lo;                                    // the first gene that reaches past `start`
+    for (let b = hi; i0 < b;) { const m = (i0 + b) >> 1; if (g.reach[m] > start) b = m; else i0 = m + 1; }
     let i1 = firstFrom(end) - 1, message = null;
     const held = i1 - i0 + 1;
     if (held <= 0) { i1 = i0 - 1; message = "There is no gene in this region; these are the nearest."; }

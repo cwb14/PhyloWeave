@@ -343,3 +343,41 @@ test("row labels fit their column, and their positions tell the two ends of the 
   const [a, b] = texts(tiny, "row")[0].s.match(/([\d.]+)\u2013([\d.]+) kb$/).slice(1);
   assert.notEqual(a, b);
 });
+
+test("one drawing mode per figure: the top row decides between arrows with gene ribbons and ticks with block bands", async () => {
+  // A has a gene every 10 kb, B one every 1 kb, so at A's scale B shows ten times as many genes
+  const every = (n, step, len) => range(0, n).map(k => ({ start: step * (k + 1), end: step * (k + 1) + len }));
+  const run = await makeRun({ genomes: { A: { chr1: every(60, 10000, 3000) }, B: { chr1: every(600, 1000, 600) } },
+                              pairs: { "A.vs.B": range(0, 60).map(k => [k, 10 * k + 9, 0.4, 1]) } });
+  const of = (fig, g) => genes(fig).filter(it => it.gene.startsWith(g + ":"));
+  // A on top, 41 genes wide enough for arrows: B's 400 narrow genes stay single genes with their own ribbons
+  const sparse = await figure(await newView(run, run.find("A_30", "A")), run);
+  assert.equal(of(sparse, "A").length, 41);
+  assert.ok(of(sparse, "B").length > 350);
+  assert.equal(flat(sparse).filter(it => it.ticks || it.band).length, 0);
+  assert.ok(flat(sparse).filter(it => it.ribbon).length >= 39);
+  // B on top and zoomed out to 400 narrow genes: A's 40 wide genes are ticks too, joined by one band
+  const dense = await figure({ ...(await newView(run, run.find("B_309", "B"))), zoom: 0.1 }, run);
+  assert.ok(of(dense, "B").length <= 1 && of(dense, "A").length <= 1);         // only the searched gene and its copy
+  assert.ok(flat(dense).filter(it => it.ticks).reduce((n, it) => n + it.n, 0) > 400);
+  assert.equal(flat(dense).filter(it => it.band).length, 1);
+});
+
+test("zoomed out, a block band never takes the black of the selected gene or a gene's own color", async () => {
+  // the rows line up on the selected gene, so it is often the middle pair of the band on screen
+  const every = n => range(0, n).map(k => ({ start: 1000 * (k + 1), end: 1000 * (k + 1) + 600 }));
+  const run = await makeRun({ genomes: { A: { chr1: every(600) }, B: { chr1: every(600) } },
+                              pairs: { "A.vs.B": range(0, 600).map(k => [k, k, 0.4, 1]) } });
+  for (const k of range(295, 306)) {
+    const view = { ...(await newView(run, run.find("A_" + k, "A"))), zoom: 0.1 };
+    const bands = flat(await figure(view, run)).filter(it => it.band);
+    assert.equal(bands.length, 1);
+    assert.match(bands[0].fill, /^#[0-9a-f]{6}$/);
+    assert.notEqual(bands[0].fill, "#1b1f24", `selected A_${k}: the band of the whole block is black`);
+    // the selected gene itself is still traceable: black in both rows, joined by its own black ribbon
+    const own = flat(await figure(view, run)).filter(it => it.ribbon);
+    assert.deepEqual(own.map(it => it.fill), ["#1b1f24"]);
+    const pink = flat(await figure({ ...view, focal: null, labels: { ["A_" + k]: { color: "#ff00ff" } } }, run)).filter(it => it.band);
+    assert.notEqual(pink[0].fill, "#ff00ff", `A_${k} given its own color: the band of the whole block took it`);
+  }
+});

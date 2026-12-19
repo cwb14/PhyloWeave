@@ -349,3 +349,40 @@ def test_double_click_searches_the_gene_first_clicked(tiny_run, tmp_path):
     state = body(dom(str(tmp_path / "double.html"), "A_g000006", until="data-after="))
     assert state["moved"] == "true"                     # the case this test is about
     assert state["after"] == "B B_g000010"
+
+
+def test_a_gene_found_only_within_its_genome_says_so(tiny_run):
+    """A_d000001 comes from comparing A with itself: it has a copy in A and, by construction,
+    no partner in B, so it carries no ribbon. The line under the figure must explain that."""
+    page = view.build(tiny_run)["path"]
+    info = re.search(r'id="pw-info".*?</div>', dom(page, "A_d000001"), re.S).group(0)
+    assert "found only when A was compared with itself" in info
+    assert "no partner in another genome" in info
+    assert "A_g000003" in info and "Ks 0.90" in info        # its copy in A
+    plain = re.search(r'id="pw-info".*?</div>', dom(page, "A_g000006"), re.S).group(0)
+    assert "compared with itself" not in plain
+
+
+LAYOUT = """<script>
+(async () => {
+  while (document.body.dataset.ready !== "1") await new Promise(r => setTimeout(r, 50));
+  const box = id => document.getElementById(id).getBoundingClientRect();
+  const sheet = box("pw-sheet"), info = box("pw-info"), side = document.querySelector(".side").getBoundingClientRect();
+  document.body.dataset.layout = JSON.stringify({ gap: Math.round(info.top - sheet.bottom), sideTaller: side.height > sheet.height + 100,
+                                                  left: Math.round(info.left - sheet.left), width: Math.round(info.width - sheet.width) });
+})();
+</script>"""
+
+
+def test_the_line_about_a_gene_sits_right_under_the_figure(tiny_run, tmp_path):
+    """The side panel is taller than a small figure. The line that describes the gene under the
+    mouse must stay just below the figure, not below the side panel, or it is off the screen."""
+    page = view.build(tiny_run)["path"]
+    with open(page) as fh:
+        html = fh.read()
+    with open(tmp_path / "layout.html", "w") as fh:
+        fh.write(html.replace("</body>", LAYOUT + "</body>"))
+    out = json.loads(unescape(body(dom(str(tmp_path / "layout.html"), "A_g000006", until="data-layout="))["layout"]))
+    assert out["sideTaller"]                                 # the case that matters: a figure of two rows
+    assert 0 <= out["gap"] <= 16, out
+    assert out["left"] == 0 and out["width"] == 0, out       # as wide as the figure, and under it
