@@ -73,7 +73,7 @@ Every run also writes `microsynteny.html`. Double-click it to look at any gene o
 - **Add your own tracks.** Drop a BED or GFF3 file on the page (transposons, your own annotation, QTL intervals). Its feature names become searchable.
 - **Save the figure** as PDF, SVG or PNG (300 dpi) at journal column width. A code stored in the PDF and SVG redraws the same figure later.
 
-The Brassica file (11 genomes, 418,562 genes) is 29 MB and opens in 2 seconds. `phyloweave view results` makes the file for a run from an older version and can store tracks in it. [Viewer guide](docs/viewer.md)
+The Brassica file (11 genomes, 418,258 genes) is 29 MB and opens in 2 seconds. `phyloweave view results` makes the file for a run from an older version and can store tracks in it. [Viewer guide](docs/viewer.md)
 
 ## Duplicated genes
 

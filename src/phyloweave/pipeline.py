@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from itertools import combinations
 
 from . import lift, newick, orthogroups, standardize
-from .loci import Genome, make_genome, write_gff3
+from .loci import Genome, cut_nested, make_genome, write_gff3
 from .synteny import pair_synteny
 from .util import (MemoryGate, available_memory, die, file_digest, log, open_maybe_gz,
                    path_is_gzip, read_fasta, scan_genome, wrap, write_atomic)
@@ -323,11 +323,17 @@ def _scan_job(args):
 
 
 def _build_genome(args) -> tuple:
-    gid, sizes, gff, pkl, outdir = args
+    gid, sizes, gff, pkl, outdir, cut_introns = args
     with open(sizes) as fh:
         seqs = [(f[0], int(f[1])) for f in (line.rstrip("\n").split("\t") for line in fh)]
     models = list(lift.parse_gff(gff))
-    g = make_genome(gid, seqs, models)
+    kept, cut, dropped = models, None, None
+    if cut_introns:
+        kept, cut, dropped = cut_nested(models, {name: i for i, (name, _) in enumerate(seqs)},
+                                        0, lambda keys: lift.alignments(gff, keys))
+    g = make_genome(gid, seqs, kept, recut=(cut | dropped) if cut_introns else ())
+    if cut_introns:
+        cut, dropped = len(cut), len(dropped)
     g.save(pkl)
     bed, tsv, pep, cds = [], ["gene\tseq\tstart\tend\tstrand\tprotein\tidentity\tcoverage"
                               "\tframeshifts\tstops\tn_proteins"], [], []
@@ -350,7 +356,7 @@ def _build_genome(args) -> tuple:
     write_gff3(g, base + ".gff3")
     intact = sum(1 for loc in g.loci
                  if g.models[loc.rep].frameshifts == 0 and g.models[loc.rep].stops == 0)
-    return gid, sum(n for _, n in seqs), len(seqs), len(models), len(g.loci), intact
+    return gid, sum(n for _, n in seqs), len(seqs), len(models), len(g.loci), intact, cut, dropped
 
 
 def _align_proteins(cfg: Config, proteins: str, todo: list, **options) -> None:
@@ -387,6 +393,12 @@ def _align_proteins(cfg: Config, proteins: str, todo: list, **options) -> None:
         list(ex.map(run, sorted(todo, key=lambda t: -need[t[0]])))
 
 
+def _introns_are_cut(stats: dict) -> bool:
+    """Whether the genes of this output directory are built with loci.cut_nested. All genes of
+    a directory are built the same way: one begun before version 1.5 goes on without it."""
+    return all("alignments_cut" in s for s in stats.values())
+
+
 def stage_genes(cfg: Config) -> dict:
     """Align the proteins to every genome and collapse the alignments into gene loci."""
     log(f"Step 1/7  genes: aligning proteins to {len(cfg.genomes)} genome(s) (miniprot)")
@@ -408,14 +420,25 @@ def stage_genes(cfg: Config) -> dict:
     if os.path.exists(stats_path) and not cfg.force:
         with open(stats_path) as fh:
             stats = json.load(fh)
-    build = [(gid, _sizes(cfg, gid), gff, _genome_pkl(cfg, gid), cfg.outdir) for gid, _, gff in todo
+    cut = _introns_are_cut(stats)
+    if not cut:
+        log("  the genes in this directory were built before version 1.5, which cuts an "
+            "alignment at an intron that holds another gene; they stay as they are (--force "
+            "or a new -o directory builds them the new way)")
+    build = [(gid, _sizes(cfg, gid), gff, _genome_pkl(cfg, gid), cfg.outdir, cut)
+             for gid, _, gff in todo
              if gid not in stats or not os.path.exists(_genome_pkl(cfg, gid))]
     if build:
         with ProcessPoolExecutor(min(cfg.threads, len(build))) as ex:
-            for gid, bp, nseq, nmod, nloci, intact in ex.map(_build_genome, build):
+            for gid, bp, nseq, nmod, nloci, intact, n_cut, n_drop in ex.map(_build_genome, build):
                 stats[gid] = {"bp": bp, "sequences": nseq, "alignments": nmod,
                               "genes": nloci, "intact_genes": intact}
-                log(f"  {gid}: {nloci:,} genes from {nmod:,} protein alignments", cfg.verbose)
+                note = ""
+                if cut:
+                    stats[gid].update(alignments_cut=n_cut, alignments_dropped=n_drop)
+                    note = (f" ({n_cut:,} cut at an intron that held another gene, "
+                            f"{n_drop:,} dropped)")
+                log(f"  {gid}: {nloci:,} genes from {nmod:,} protein alignments{note}", cfg.verbose)
         write_atomic(stats_path, json.dumps(stats, indent=1) + "\n")
     for gid in cfg.ids:                 # a run made before 1.4 has the genes but not this file
         if not os.path.exists(cfg.path("genes", gid + ".gff3")):
@@ -645,8 +668,10 @@ def stage_duplicates(cfg: Config) -> dict:
         _align_proteins(cfg, prepare_proteins(cfg), todo, outn=paralogs.MAX_COPIES + 1,
                         outs=paralogs.WIDE_OUTS, chain=paralogs.WIDE_CHAIN)
         outer = max(1, min(len(todo), cfg.threads))
+        with open(cfg.path("work", "genes", "stats.json")) as fh:
+            cut = _introns_are_cut(json.load(fh))
         jobs = [(gid, _genome_pkl(cfg, gid), gff, cfg.path("duplicates", gid),
-                 work(gid), max(1, cfg.threads // outer)) for gid, _, gff in todo]
+                 work(gid), max(1, cfg.threads // outer), cut) for gid, _, gff in todo]
         with ProcessPoolExecutor(outer) as ex:
             for gid, st in ex.map(paralogs.analyze, jobs):
                 stats[gid] = st

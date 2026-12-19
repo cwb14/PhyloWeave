@@ -8,6 +8,10 @@ The proteins you supply are aligned to each genome with miniprot (`-I --outn 5 -
 
 Several proteins usually align to the same gene (isoforms, paralogs, family members). Alignments on the same strand whose coding bases overlap by at least half of the shorter one are collapsed into one **gene**: the best-scoring alignment represents it, and the others are remembered as alternative proteins for that gene. Genes are named `<genome>_g000001`, numbered along the genome.
 
+An aligner can join a gene to a piece of its neighbor, or of a copy further along, across a false intron tens of kilobases long. Such a model lies across every gene between its two parts. No alignment therefore keeps an intron in which a whole other gene lies (new in 1.5). The alignment is cut at that intron; the part that covers most of the protein is kept if it still covers at least half of it, the filter every alignment passes, and otherwise the alignment is dropped. A cut can leave another gene wholly inside an intron, so genes are built and alignments checked again until none is left. In *B. rapa*, 66 of the 74 genes cut this way were cut at an intron that the public annotation of the same assembly lacks, and 8 at one it has.
+
+The rule has two costs. A real gene with another gene inside an intron is cut short, or lost if no part covers half of the protein. With *A. thaliana* proteins on their own genome, where nearly every such intron is real, 32 of 27,446 genes changed, and one of them disappeared into the gene whose first exon it shares. And a gene that was cut has fewer residues to compare, so a longer copy can take its place as the best match (section 2): in the run of 11 Brassica genomes, 0.15% of the syntenic gene pairs were lost and 0.08% were new.
+
 A protein that aligns to more than four places in a genome is treated as a multi-copy family (often transposon-derived) and is not used to pair genes. This is why no transposon screen of the protein set is needed.
 
 ## 2. Syntenic orthologs
@@ -66,7 +70,7 @@ The table (genome ID, sequence name, subgenome; tabs or spaces; `#` lines ignore
 
 ## 6. Duplicated genes (`duplicates/`)
 
-Each genome is compared with itself. The search in section 1 keeps only near-best matches, so a protein leads to its gene and not to that gene's diverged copies; with proteins of the same species it finds almost none. The proteins are therefore aligned a second time, keeping matches that score at least half of the best (`-p 0.3 -N 9 --outn 9 --outs 0.5 --outc 0.5`). Genes found only in this search are named `<genome>_d000001` and appear in `duplicates/` only; genes already known keep their names and positions, and all other results come from the first search. In `genomes.tsv`, `genes_compared_with_self` counts both, and the four kinds add up to it.
+Each genome is compared with itself. The search in section 1 keeps only near-best matches, so a protein leads to its gene and not to that gene's diverged copies; with proteins of the same species it finds almost none. The proteins are therefore aligned a second time, keeping matches that score at least half of the best (`-p 0.3 -N 9 --outn 9 --outs 0.5 --outc 0.5`). Genes found only in this search are named `<genome>_d000001` and appear in `duplicates/` only; genes already known keep their names and positions, and all other results come from the first search. The matches added here follow the rule of section 1: none keeps an intron that holds a whole gene, known or new. In `genomes.tsv`, `genes_compared_with_self` counts both, and the four kinds add up to it.
 
 Two genes that carry the same protein are copies. Each gene gets the first kind that fits:
 
@@ -162,7 +166,7 @@ python -m phyloweave.chronogram dated.timetree.nex -o chronogram --dates splits.
 
 ## Reruns
 
-Each step writes its results once and reuses them when the same command is run again, so an interrupted run resumes and a genome can be added without redoing the others. Input files are recognized by their content: if a genome, the protein file or the `--subgenomes` table has changed since the output directory was made, PhyloWeave stops and asks for a new directory or `--force`, which starts over. A subgenome counts as changed when it holds other sequences than before. An output directory made with version 1.0 gets its tree built again; everything else in it is reused.
+Each step writes its results once and reuses them when the same command is run again, so an interrupted run resumes and a genome can be added without redoing the others. Input files are recognized by their content: if a genome, the protein file or the `--subgenomes` table has changed since the output directory was made, PhyloWeave stops and asks for a new directory or `--force`, which starts over. A subgenome counts as changed when it holds other sequences than before. An output directory made with version 1.0 gets its tree built again; everything else in it is reused. One begun before version 1.5 goes on building its genes without the cut of section 1, so that everything in it rests on genes built the same way; the log says so, and `--force` or a new directory applies the rule.
 
 ## Fixed settings
 
@@ -174,6 +178,8 @@ Each step writes its results once and reuses them when the same command is run a
 | miniprot `-I` | on | Maximum intron size scaled to genome size (miniprot's own rule), so alignments do not run across neighboring genes in compact genomes. |
 | Copies per protein | 4 | Covers an octoploid given as one file. Proteins at more places are families or transposons. |
 | Same-gene overlap | 50% | Majority rule: most of the shorter coding sequence lies inside the other. |
+| Intron that holds a whole other gene | cut there; the kept part covers ≥ 50% of the protein | Nine in ten such introns in *B. rapa* are absent from its public annotation (see Checks). The kept part passes the same filter as every alignment (`--outc`). |
+| Score of a cut alignment | scaled by the share of its identical residues that is kept | A heuristic: miniprot's score cannot be divided between the parts. It only ranks the alignments of one gene. |
 | Compared residues | ≥ 30 | Below that an identity is not meaningful. |
 | Reciprocal-best margin | 0.99 | The conventional C-score. |
 | Chaining distance, block size | 20 genes, 4 pairs | MCScan defaults. |
@@ -202,7 +208,8 @@ Each step writes its results once and reuses them when the same command is run a
 
 | Check | Result |
 |---|---|
-| Genes: *A. thaliana* proteins placed on the *A. thaliana* genome, against the TAIR10 annotation | 99.1% of 27,444 genes at the annotated place and strand; 95.6% with the exact coding span |
+| Genes: *A. thaliana* proteins placed on the *A. thaliana* genome, against the TAIR10 annotation | 99.1% of 27,444 genes at the annotated place and strand; 95.5% with the exact coding span |
+| Genes: introns of at least 2 kb that hold a whole other gene, before the cut of section 1, against the public annotation of the same *B. rapa* assembly (RefSeq GCF_000309985.3) | 15 of 161 are in the annotation, against 582 of 1,012 that hold none |
 | Synteny: against MCScan (JCVI) on 26 genome pairs from plants, a fungus, fish and oyster | Same gene pairs (98.7% of PhyloWeave's pairs are also MCScan's) in fewer, longer blocks: 53 vs 77 blocks per pair, spanning 97.0% vs 94.5% of the genome (medians) |
 | Tree: 9 Brassica genomes and subgenomes, radish, Arabidopsis | A, B and C genomes each form one group, and every subgenome sits with its diploid parent. All branches have support 1.0 |
 | Tree: 8 grasses (two each of *Oryza*, *Brachypodium* and *Poa*, plus *Digitaria* and *Saccharum*) | The accepted grass tree. All branches have support 1.0 |
@@ -210,10 +217,12 @@ Each step writes its results once and reuses them when the same command is run a
 | Duplicated genes: against MCScan (JCVI) on *A. thaliana* and *B. rapa*, each against itself | 88 and 94% of MCScan's pairs lie in PhyloWeave's blocks; 92 and 89% the other way round |
 | Duplicated genes: the same two genomes with their gene order shuffled (5 times) | 1 to 2 blocks on average, against 107 and 551 in the real order |
 | Duplicated genes: 8 grasses | Every genome peaks at Ks 0.84 to 0.97, above every split between them (0.60 at most), as expected of the [genome duplication older than the cereals](https://doi.org/10.1073/pnas.0307901101) |
-| Duplicated genes: 9 Brassica genomes and subgenomes, and radish | All peak at Ks 0.31 to 0.33: one shared event, older than the splits among them (0.16 at most) and younger than their split from Arabidopsis (0.39) |
+| Duplicated genes: 9 Brassica genomes and subgenomes, and radish | All peak at Ks 0.31 to 0.33: one shared event, older than the splits among them (0.18 at most) and younger than their split from Arabidopsis (0.39) |
 | `--subgenomes`: *B. napus* divided by a table, against its A and C subgenomes given as two files | Identical genes, gene pairs, orthogroups, Ks and tree |
 | Ks: against ParaAT + KaKs_Calculator on 6 Arabidopsis pairs | Medians agree within 0.001 |
-| Viewer: *FLC* region of the 11 Brassica genomes, every copy open (52 rows), against the run's tables | The 1,221 genes and 143 direct ribbons drawn are exactly the genes and gene pairs in the tables |
+| Viewer: *FLC* region of the 11 Brassica genomes, every copy open (52 rows), against the run's tables | The 1,214 genes and 143 direct ribbons drawn are exactly the genes and gene pairs in the tables |
+
+The two checks on genes and those on the 11 Brassica genomes were measured with version 1.5; the others were measured before it added the cut of section 1.
 
 | Run | Threads | Time |
 |---|---|---|
@@ -232,7 +241,7 @@ Memory is set by the protein alignment: about 13 GB per Gb of genome, for each g
 
 - **The protein set decides what can be found.** A gene with no homolog among the proteins is invisible. Proteins from the same family or order work well; a distant reference still gives the tree and the blocks but fewer genes.
 - **Polyploids given as one file.** The genome is one row in the figure and one tip in the tree. For an allopolyploid that tip shows one of its two ancestries, and its branch length rests on the genes kept in two copies. Such a tip also pulls its parent lineages toward each other: with the three Brassica allotetraploids given as one file each, radish moved from beside the B genomes to outside all Brassica genomes, on a branch of nearly zero length. When the tree matters, split the polyploid. An allopolyploid that has lost most of its duplicates is not recognized as one and is treated like a diploid. Genes with more than four copies in a genome are left out, so an octoploid is the limit.
-- **Genes are not an annotation.** The gene models are protein alignments: no UTRs, no alternative isoforms, no genes absent from the protein set.
+- **Genes are not an annotation.** The gene models are protein alignments: no UTRs, no alternative isoforms, no genes absent from the protein set. A gene with another gene inside one of its introns is cut short or lost (section 1). Long introns that hold no gene are kept as aligned, and many are not real: in *B. rapa* only 18 of the 102 longer than 10 kb are in the public annotation.
 - **Fragmented assemblies.** Blocks cannot span contig breaks, and a contig with fewer than four syntenic genes carries no block.
 - **Deep divergence.** Ks above about 2 is saturated, and fourfold sites saturate in the same range, so long branches are underestimated.
 - **The viewer shows PhyloWeave's tables.** It does not read genomes, read alignments or signal tracks, and it draws no sequence identity between genes.

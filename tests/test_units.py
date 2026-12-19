@@ -1,4 +1,5 @@
 """Unit tests on small hand-made inputs."""
+import dataclasses
 import gzip
 
 import pytest
@@ -99,6 +100,249 @@ def test_overlapping_models_collapse_into_one_locus():
 def test_touching_models_stay_separate():
     models = [model("c1", 100, 400, "p1", 500), model("c1", 380, 700, "p2", 450)]  # 20 bp shared
     assert len(loci.make_genome("g", [("c1", 5000)], models).loci) == 2
+
+
+# ---------------------------------------------------------------- introns that hold a gene
+
+# protein MKLVSR on three coding parts; the codon of L is split by the first intron (C | TG)
+SPLIT = ("ATGAAAC" + "gt~10~ag" + "TGGTT" + "gt~10~ag" + "TCTCGT",
+         "M..K..L" + " " * 8 + "..V.." + " " * 8 + "S..R..",
+         "M  K  L" + " " * 8 + "  V  " + " " * 8 + "S  R  ")
+
+
+def split_model(strand="+"):
+    exons = ((100, 107), (200, 205), (300, 306)) if strand == "+" else ((100, 106), (200, 205), (300, 307))
+    return lift.Model(seq="c1", start=100, end=exons[-1][1], strand=strand, protein="p", plen=6,
+                      pstart=0, pend=6, score=600, identity=1.0, frameshifts=0, stops=0, rank=1,
+                      exons=exons, cds="ATGAAACTGGTTTCTCGT", ref=b"MKLVSR")
+
+
+def test_trim_keeps_whole_codons_of_the_chosen_coding_parts():
+    m = lift.trim(split_model(), SPLIT, 0, 0)            # the first coding part alone
+    assert (m.cds, m.ref, m.pstart, m.pend) == ("ATGAAA", b"MK----", 0, 2)
+    assert (m.exons, m.start, m.end) == (((100, 106),), 100, 106)      # the stray C of L is left out
+    assert (m.score, m.identity) == (200, 1.0)           # 2 of the 6 identical residues are kept
+    m = lift.trim(split_model(), SPLIT, 1, 2)            # the other two
+    assert (m.cds, m.ref, m.pstart, m.pend) == ("GTTTCTCGT", b"---VSR", 3, 6)
+    assert (m.exons, m.start, m.end) == (((202, 205), (300, 306)), 202, 306)
+
+
+def test_trim_reads_a_minus_strand_gene_from_its_far_end():
+    m = lift.trim(split_model("-"), SPLIT, 2, 2)         # last on the genome, first in the protein
+    assert (m.cds, m.ref, m.exons, m.start, m.end) == ("ATGAAA", b"MK----", ((301, 307),), 301, 307)
+    m = lift.trim(split_model("-"), SPLIT, 0, 1)
+    assert (m.cds, m.pstart, m.pend, m.exons) == ("GTTTCTCGT", 3, 6, ((100, 106), (200, 203)))
+
+
+def test_trim_counts_frameshifts_and_stops_of_the_kept_part_only():
+    lines = ("ATGTAAAAAcCTG" + "gt~10~ag" + "GTTcTCT",
+             "M..*..K..!L.." + " " * 8 + "V..!S..",
+             "M  K  K   L  " + " " * 8 + "V   S  ")
+    m = lift.Model(seq="c1", start=0, end=115, strand="+", protein="p", plen=6, pstart=0, pend=6,
+                   score=60, identity=0.8, frameshifts=2, stops=1, rank=1,
+                   exons=((0, 13), (100, 107)), cds="", ref=b"")
+    first, second = lift.trim(m, lines, 0, 0), lift.trim(m, lines, 1, 1)
+    assert (first.frameshifts, first.stops, second.frameshifts, second.stops) == (1, 1, 1, 0)
+    assert first.identity == pytest.approx(9 / 13) and first.ref == b"M-KL--"
+
+
+def test_trim_refuses_lines_that_do_not_fit_the_model():
+    two_parts = dataclasses.replace(split_model(), exons=((100, 107), (200, 205)))
+    with pytest.raises(ValueError):
+        lift.trim(two_parts, SPLIT, 0, 0)
+
+
+def test_trim_counts_aligned_bases_as_miniprot_does():
+    # miniprot prints one codon past the end of the alignment (TTT here, no residue under it)
+    # and counts a frameshift that stands in for a codon ($$) as three bases
+    lines = ("ATGAAA" + "gt~10~ag" + "CTGTTT", "M..K.." + " " * 8 + "L..F..", "M  K  " + " " * 8 + "L     ")
+    m = lift.Model(seq="c1", start=0, end=106, strand="+", protein="p", plen=3, pstart=0, pend=3,
+                   score=30, identity=1.0, frameshifts=0, stops=0, rank=1,
+                   exons=((0, 6), (100, 106)), cds="", ref=b"")
+    assert lift.trim(m, lines, 1, 1).identity == 1.0                  # L alone: 3 of 3 bases
+    lines = ("ATGcgTGG" + "gt~10~ag" + "GCT", "M..$$W.." + " " * 8 + "A..", "M  L W  " + " " * 8 + "A  ")
+    m = dataclasses.replace(m, plen=4, pend=4, exons=((0, 8), (100, 103)))
+    assert lift.trim(m, lines, 0, 0).identity == pytest.approx(6 / 9)  # M and W of M, L, W
+
+
+# 104 alanines; the 4 bases of the middle coding part are the ends of two codons split by introns
+TINY = tuple(a + gap + b + gap + c for (a, b, c), gap in (
+    (("GCT" * 60 + "G", "CTGC", "T" + "GCT" * 42), "gt~9~ag"),
+    (("A.." * 60 + "A", "..A.", "." + "A.." * 42), " " * 7),
+    (("A  " * 60 + "A", "  A ", " " + "A  " * 42), " " * 7)))
+
+
+def tiny_model():
+    return lift.Model(seq="c1", start=100, end=10127, strand="+", protein="pA", plen=104, pstart=0,
+                      pend=104, score=1040, identity=1.0, frameshifts=0, stops=0, rank=1,
+                      exons=((100, 281), (5000, 5004), (10000, 10127)), cds="GCT" * 104,
+                      ref=b"A" * 104)
+
+
+def test_trim_gives_nothing_for_a_part_without_a_whole_codon_and_drops_such_a_part_at_an_edge():
+    m = tiny_model()
+    assert lift.trim(m, TINY, 1, 1) is None
+    whole = lift.trim(m, TINY, 0, 2)
+    assert (whole.exons, whole.cds, whole.ref) == (m.exons, m.cds, m.ref)
+    assert lift.trim(m, TINY, 0, 1).exons == ((100, 281), (5000, 5002))      # 61 codons
+    # without the first two bases of the middle part, what is left of it starts a codon that
+    # ends past the cut: the part goes
+    lines = tuple(x[:181 + 7] + x[181 + 7 + 2:] for x in TINY)
+    short = dataclasses.replace(m, exons=((100, 281), (5002, 5004), (10000, 10127)))
+    cut = lift.trim(short, lines, 0, 1)
+    assert (cut.exons, len(cut.cds), cut.pend, cut.end) == (((100, 280),), 180, 60, 280)
+
+
+def test_a_part_without_a_whole_codon_does_not_stop_the_cut():
+    m = tiny_model()
+    b = aligned("c1", [(2000, 2300)], "pB", 500)
+    c = aligned("c1", [(7000, 7300)], "pC", 500)
+    models, cut, dropped = loci.cut_nested([m, b[0], c[0]], {"c1": 0}, 0, fetcher((m, TINY), b, c))
+    assert (len(cut), len(dropped)) == (1, 0)
+    assert (models[0].exons, models[0].pend) == (((100, 280),), 60)       # 60 of 104 residues
+
+
+def aligned(seq, exons, protein, score, strand="+"):
+    """A gene model whose protein is all alanine, and the alignment lines miniprot would write."""
+    n = [(e - s) // 3 for s, e in exons]
+    order = n if strand == "+" else n[::-1]
+    m = lift.Model(seq=seq, start=exons[0][0], end=exons[-1][1], strand=strand, protein=protein,
+                   plen=sum(n), pstart=0, pend=sum(n), score=score, identity=1.0, frameshifts=0,
+                   stops=0, rank=1, exons=tuple(exons), cds="GCT" * sum(n), ref=b"A" * sum(n))
+    lines = tuple(("gt~9~ag" if kind == "atn" else " " * 7).join(unit * k for k in order)
+                  for kind, unit in (("atn", "GCT"), ("ata", "A.."), ("aqa", "A  ")))
+    return m, lines
+
+
+def fetcher(*pairs):
+    lines = {lift.alignment_key(m): ln for m, ln in pairs}
+    return lambda keys: {k: lines[k] for k in keys}
+
+
+def test_an_alignment_is_cut_at_an_intron_that_holds_another_gene():
+    far = aligned("c1", [(100, 400), (5000, 5090)], "pA", 600)       # last part lies past gene pB
+    inside = aligned("c1", [(2000, 2300)], "pB", 500)
+    models, cut, dropped = loci.cut_nested([far[0], inside[0]], {"c1": 0}, 0, fetcher(far, inside))
+    assert (cut, dropped) == ({lift.alignment_key(far[0])}, set())    # named as they were read
+    assert [(m.protein, m.exons, m.start, m.end) for m in models] == [
+        ("pA", ((100, 400),), 100, 400), ("pB", ((2000, 2300),), 2000, 2300)]
+    assert models[0].ref == b"A" * 100 + b"-" * 30 and len(models[0].cds) == 300
+    assert models[0].score == 462 and models[1] is inside[0]           # 600 * 100 / 130
+
+
+def test_a_cut_alignment_that_covers_under_half_of_its_protein_is_dropped():
+    thirds = aligned("c1", [(100, 250), (5000, 5150), (9000, 9150)], "pA", 600)
+    b = aligned("c1", [(2000, 2300)], "pB", 500)
+    c = aligned("c1", [(7000, 7300)], "pC", 500)
+    models, cut, dropped = loci.cut_nested([thirds[0], b[0], c[0]], {"c1": 0}, 0, fetcher(thirds, b, c))
+    assert (cut, dropped) == (set(), {lift.alignment_key(thirds[0])})
+    assert [m.protein for m in models] == ["pB", "pC"]
+
+
+def test_an_intron_is_left_alone_unless_a_whole_gene_lies_in_it():
+    host = aligned("c1", [(100, 400), (5000, 5300)], "pA", 600)
+    edge = aligned("c1", [(4900, 5100)], "pB", 500, strand="-")      # reaches into the second part
+    models, cut, dropped = loci.cut_nested([host[0], edge[0]], {"c1": 0}, 0, fetcher(host, edge))
+    assert (cut, dropped) == (set(), set()) and models[0] is host[0] and models[1] is edge[0]
+
+
+def test_cutting_goes_on_until_no_intron_holds_a_gene():
+    a = aligned("c1", [(100, 400), (5000, 5300)], "pA", 900)
+    c = aligned("c1", [(2000, 2300), (8000, 8090)], "pC", 700)       # ends past pA: not inside it yet
+    d = aligned("c1", [(6000, 6300)], "pD", 500)
+    models, cut, dropped = loci.cut_nested([a[0], c[0], d[0]], {"c1": 0}, 0, fetcher(a, c, d))
+    assert (len(cut), len(dropped)) == (2, 0)
+    assert [m.exons for m in models] == [((100, 400),), ((2000, 2300),), ((6000, 6300),)]
+
+
+def test_an_alignment_without_its_lines_stays_as_it_is():
+    far = aligned("c1", [(100, 400), (5000, 5090)], "pA", 600)
+    inside = aligned("c1", [(2000, 2300)], "pB", 500)
+    models, cut, dropped = loci.cut_nested([far[0], inside[0]], {"c1": 0}, 0, lambda keys: {})
+    assert (cut, dropped) == (set(), set()) and models[0] is far[0]
+
+
+def test_the_wider_search_cuts_its_own_alignments_and_leaves_known_genes_alone():
+    host = aligned("c1", [(100, 400), (5000, 5300)], "p1", 900)       # known, with a long intron
+    known2 = aligned("c1", [(9000, 9300)], "p2", 800)
+    g = loci.make_genome("g", [("c1", 20000)], [host[0], known2[0]])
+    nested = aligned("c1", [(2000, 2300)], "p2", 300)                 # a copy inside the known intron
+    stitched = aligned("c1", [(7000, 7300), (12000, 12090)], "p1", 400)   # joined across gene p2
+    wide = paralogs.widen(g, [nested[0], stitched[0]], fetcher(nested, stitched))
+    assert [(wide.gene_name(l.idx), l.start, l.end) for l in wide.loci] == [
+        ("g_g000001", 100, 5300), ("g_d000001", 2000, 2300), ("g_d000002", 7000, 7300),
+        ("g_g000002", 9000, 9300)]
+
+
+def test_the_wider_search_does_not_bring_back_an_alignment_that_was_cut_or_dropped():
+    """The second search finds the main alignments again, as they were before the cut."""
+    a = aligned("c1", [(100, 400), (5000, 5450)], "pA", 1000)
+    t = aligned("c1", [(100, 400)], "pT", 400)
+    r = aligned("c1", [(4500, 4710), (5000, 5240)], "pR", 700)
+    inner = aligned("c1", [(4520, 4691)], "pG", 500)                 # in pA's intron until pA is cut
+    lost = aligned("c1", [(12000, 12150), (15000, 15150), (19000, 19150)], "pL", 300)
+    x = aligned("c1", [(13000, 13300)], "pX", 500)
+    y = aligned("c1", [(17000, 17300)], "pY", 500)
+    every = [a, t, r, inner, lost, x, y]
+    kept, cut, dropped = loci.cut_nested([m for m, _ in every], {"c1": 0}, 0, fetcher(*every))
+    assert (cut, dropped) == ({lift.alignment_key(a[0])}, {lift.alignment_key(lost[0])})
+    g = loci.make_genome("g", [("c1", 20000)], kept, recut=cut | dropped)
+    assert [(l.start, l.end, sorted(l.models)) for l in g.loci] == [
+        (100, 400, ["pT"]), (4500, 5240, ["pA", "pG", "pR"]), (13000, 13300, ["pX"]),
+        (17000, 17300, ["pY"])]
+    wide = paralogs.widen(g, [m for m, _ in every], fetcher(*every))
+    assert [(wide.gene_name(l.idx), l.start, l.end, sorted(l.models)) for l in wide.loci] == [
+        ("g_g000001", 100, 400, ["pT"]), ("g_g000002", 4500, 5240, ["pA", "pG", "pR"]),
+        ("g_g000003", 13000, 13300, ["pX"]), ("g_g000004", 17000, 17300, ["pY"])]
+
+
+MINIPROT_GFF = """##gff-version 3
+##PAF\tpA\t130\t0\t130\t+\tc1\t20000\t100\t5090\t390\t390\t0\tAS:i:600\tms:i:600\tnp:i:130\tfs:i:0\tst:i:0\tda:i:0\tdo:i:0\tcg:Z:130M\tcs:Z::130
+##ATN\t{atn_a}
+##ATA\t{ata_a}
+##AAS\t
+##AQA\t{aqa_a}
+c1\tminiprot\tmRNA\t101\t5090\t600\t+\t.\tID=MP000001;Rank=1;Identity=1.0000;Positive=1.0000;Target=pA 1 130
+c1\tminiprot\tCDS\t101\t400\t500\t+\t0\tParent=MP000001;Rank=1;Identity=1.0000;Target=pA 1 100
+c1\tminiprot\tCDS\t5001\t5090\t100\t+\t0\tParent=MP000001;Rank=1;Identity=1.0000;Target=pA 101 130
+##PAF\tpB\t100\t0\t100\t+\tc1\t20000\t2000\t2300\t300\t300\t0\tAS:i:500\tms:i:500\tnp:i:100\tfs:i:0\tst:i:0\tda:i:0\tdo:i:0\tcg:Z:100M\tcs:Z::100
+##ATN\t{atn_b}
+##ATA\t{ata_b}
+##AAS\t
+##AQA\t{aqa_b}
+c1\tminiprot\tmRNA\t2001\t2300\t500\t+\t.\tID=MP000002;Rank=1;Identity=1.0000;Positive=1.0000;Target=pB 1 100
+c1\tminiprot\tCDS\t2001\t2300\t500\t+\t0\tParent=MP000002;Rank=1;Identity=1.0000;Target=pB 1 100
+"""
+
+
+def test_genes_built_from_a_miniprot_file_have_no_intron_that_holds_a_gene(tmp_path):
+    """From the file to the gene tables. The GFF is 1-based and closed, the tables 0-based, half-open."""
+    from phyloweave import pipeline
+    (_, a), (_, b) = (aligned("c1", [(100, 400), (5000, 5090)], "pA", 600),
+                      aligned("c1", [(2000, 2300)], "pB", 500))
+    gff = tmp_path / "g.gff"
+    gff.write_text(MINIPROT_GFF.format(atn_a=a[0], ata_a=a[1], aqa_a=a[2],
+                                       atn_b=b[0], ata_b=b[1], aqa_b=b[2]))
+    (tmp_path / "sizes").write_text("c1\t20000\n")
+    key = ("pA", "c1", 100, 5090, "+")
+    assert lift.alignments(str(gff), {key}) == {key: a}
+    out = pipeline._build_genome(("g", str(tmp_path / "sizes"), str(gff), str(tmp_path / "g.pkl"),
+                                  str(tmp_path), True))
+    assert out == ("g", 20000, 1, 2, 2, 2, 1, 0)       # ..., genes, intact genes, cut, dropped
+    assert loci.Genome.load(str(tmp_path / "g.pkl")).recut == {key}
+    rows = [r.split("\t") for r in (tmp_path / "genes" / "g.genes.tsv").read_text().splitlines()[1:]]
+    assert [r[:8] for r in rows] == [
+        ["g_g000001", "c1", "100", "400", "+", "pA", "1.0000", "0.769"],
+        ["g_g000002", "c1", "2000", "2300", "+", "pB", "1.0000", "1.000"]]
+    cds = [ln.split("\t")[3:5] for ln in (tmp_path / "genes" / "g.gff3").read_text().splitlines()
+           if "\tCDS\t" in ln]
+    assert cds == [["101", "400"], ["2001", "2300"]]
+    # in an output directory begun before the rule, genes are built as they were then
+    out = pipeline._build_genome(("g", str(tmp_path / "sizes"), str(gff), str(tmp_path / "g.pkl"),
+                                  str(tmp_path), False))
+    assert out == ("g", 20000, 1, 2, 2, 2, None, None)
+    rows = [r.split("\t") for r in (tmp_path / "genes" / "g.genes.tsv").read_text().splitlines()[1:]]
+    assert [r[:4] for r in rows] == [["g_g000001", "c1", "100", "5090"], ["g_g000002", "c1", "2000", "2300"]]
 
 
 # ---------------------------------------------------------------- synteny

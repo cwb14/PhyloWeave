@@ -194,6 +194,119 @@ def parse_gff(path: str, min_cov: float = 0.0):
         yield done
 
 
+def alignment_key(m: Model) -> tuple:
+    """What tells one alignment in a miniprot file from the others."""
+    return m.protein, m.seq, m.start, m.end, m.strand
+
+
+def alignments(path: str, keys) -> dict:
+    """The --aln lines (##ATN, ##ATA, ##AQA) of the alignments in a miniprot GFF whose
+    alignment_key is in keys. The file is read once and only those lines are kept."""
+    out: dict = {}
+    if not keys:
+        return out
+    paf = atn = ata = aqa = None
+    with open_text(path) as fh:
+        for line in fh:
+            if line.startswith("##"):
+                tag = line[:5]
+                if tag == "##PAF":
+                    paf = line.rstrip("\n").split("\t")
+                    atn = ata = aqa = None
+                elif tag == "##ATN":
+                    atn = line.rstrip("\n").split("\t", 1)[1]
+                elif tag == "##ATA":
+                    ata = line.rstrip("\n").split("\t", 1)[1]
+                elif tag == "##AQA":
+                    aqa = line.rstrip("\n").split("\t", 1)[1]
+                continue
+            if "\tmRNA\t" not in line or paf is None or atn is None or ata is None or aqa is None:
+                continue
+            f = line.split("\t", 7)
+            key = (paf[1], f[0], int(f[3]) - 1, int(f[4]), f[6])
+            if key in keys:
+                out.setdefault(key, (atn, ata, aqa))
+    return out
+
+
+def trim(m: Model, lines: tuple, first: int, last: int) -> Model | None:
+    """The alignment limited to its coding parts first..last (places in m.exons, both
+    included), read again from its --aln lines. Only whole codons are kept: one that an intron
+    at the edge of the kept part cuts in two is left out, and its bases with it. The score is
+    scaled by the share of the alignment's identical residues that is kept; identity is
+    counted as miniprot counts it (identical residues x 3 / aligned bases). None when no whole
+    codon is left. ValueError when the lines do not divide at their introns into the coding
+    parts of m."""
+    atn, ata, aqa = lines
+    atn = _INTRON_SKIP.sub(lambda x: "~" * len(x.group(0)), atn)
+    n = min(len(atn), len(ata), len(aqa))
+
+    def intron(c):
+        return ata[c] == " " and atn[c] != "-"
+
+    parts, at = [], None                      # column ranges between introns, in protein order
+    for c in range(n + 1):
+        gap = c == n or intron(c)
+        if not gap and at is None:
+            at = c
+        elif gap and at is not None:
+            parts.append((at, c))
+            at = None
+    k = len(m.exons)
+    if len(parts) != k or not 0 <= first <= last < k:
+        raise ValueError(f"the alignment lines of {m.protein} at {m.seq}:{m.start}-{m.end} do "
+                         f"not divide into its {k} coding parts")
+    a, b = (first, last) if m.strand != "-" else (k - 1 - last, k - 1 - first)
+    c0, c1 = parts[a][0], parts[b][1]
+    if a > 0:                                 # the end of a codon that began before the cut
+        while c0 < c1 and (ata[c0] == "." or intron(c0)):
+            c0 += 1
+    while b < k - 1 and c1 > c0:              # the start of a codon that ends after the cut
+        p, dots = c1 - 1, 0
+        while p >= c0 and (ata[p] == "." or intron(p)):
+            dots += ata[p] == "."
+            p -= 1
+        if p < c0 or dots >= 2 or not (ata[p].isalpha() or ata[p] == "*"):
+            break
+        c1 = p
+    exons = []
+    for q in range(a, b + 1):                 # what is left of each coding part, on the genome
+        lo, hi = max(parts[q][0], c0), min(parts[q][1], c1)
+        if lo >= hi:
+            continue
+        s, e = m.exons[q if m.strand != "-" else k - 1 - q]
+        head, foot = lo - parts[q][0], parts[q][1] - hi
+        exons.append((s + head, e - foot) if m.strand != "-" else (s + foot, e - head))
+    if not exons:
+        return None
+    exons.sort()
+
+    def named(lo, hi):                        # reference residues these columns use up
+        return sum(1 for c in range(lo, hi) if aqa[c] != " " and aqa[c] != "-")
+
+    def same(lo, hi):
+        return sum(1 for c in range(lo, hi) if ata[c].isalpha() and ata[c].upper() == aqa[c].upper())
+
+    pstart = m.pstart + named(0, c0)
+    cds, ref = _parse_alignment(atn[c0:c1], ata[c0:c1], aqa[c0:c1], pstart, m.plen)
+    # miniprot prints one codon past the end of the alignment, the stop codon if there is one.
+    # It is no aligned base; a frameshift that stands in for a codon ($) counts as three.
+    t = len(ata[:n].rstrip(" .")) - 1
+    past = b == k - 1 and t >= 0 and aqa[t] == " " and (ata[t].isalpha() or ata[t] == "*")
+    bases = (sum(1 for c in range(c0, c1) if not intron(c)) - 3 * past
+             + sum(3 - len(x) for x in re.findall(r"\$+", ata[c0:c1])))
+    kept, whole = same(c0, c1), same(0, n)
+    return Model(seq=m.seq, start=m.start if exons[0][0] == m.exons[0][0] else exons[0][0],
+                 end=m.end if exons[-1][1] == m.exons[-1][1] else exons[-1][1],
+                 strand=m.strand, protein=m.protein, plen=m.plen, pstart=pstart,
+                 pend=min(pstart + named(c0, c1), m.pend),
+                 score=int(round(m.score * kept / whole)) if whole else 0,
+                 identity=3 * kept / bases if bases > 0 else 0.0,
+                 frameshifts=len(re.findall(r"[!$]+", ata[c0:c1])),
+                 stops=ata[c0:c1].count("*") - (past and ata[t] == "*"), rank=m.rank,
+                 exons=tuple(exons), cds=cds, ref=ref)
+
+
 _CODON_TABLE = None
 
 

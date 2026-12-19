@@ -7,6 +7,7 @@ position represents the locus and the others are kept as its alternative protein
 """
 from __future__ import annotations
 
+import bisect
 import os
 import pickle
 import re
@@ -39,6 +40,8 @@ class Genome:
     loci: list            # list[Locus], sorted by (sequence order, start)
     locus_of: list        # model index -> locus index
     names: list | None = None    # gene names, where they are not simply numbered
+    recut: frozenset = frozenset()   # alignments that cut_nested cut or dropped, named as
+                                     # they were read (lift.alignment_key)
 
     def gene_name(self, locus_idx: int) -> str:
         return self.names[locus_idx] if self.names else f"{self.gid}_g{locus_idx + 1:06d}"
@@ -129,10 +132,91 @@ def build_loci(models: list, seq_order: dict, known: int = 0) -> tuple:
     return loci, [rep_idx[locus_of[i]] for i in range(len(models))]
 
 
-def make_genome(gid: str, seqs: list, models: list, known: int = 0) -> Genome:
+def cut_nested(models: list, seq_order: dict, known: int, fetch) -> tuple:
+    """No alignment keeps an intron that holds a whole other gene.
+
+    Such an intron is nearly always the aligner joining a gene to a piece of a neighbour or of
+    a copy further along (see docs/methods.md), so the alignment is cut there. Of the pieces,
+    the one that covers most of the protein is kept if it passes the filter every alignment
+    passed (lift.MINIPROT_OUTC of the protein); otherwise the alignment is dropped. A cut can
+    move another gene wholly into an intron, so genes are built and alignments cut until
+    nothing changes; every round removes coding parts, so it ends. The first `known` models
+    stay as they are. fetch(keys) gives the --aln lines of alignments (lift.alignments); one
+    whose lines are missing or do not fit is left alone.
+
+    Returns (models, alignments cut, alignments dropped); the last two are sets that name the
+    alignments as they were read (lift.alignment_key).
+    """
+    from .lift import MINIPROT_OUTC, alignment_key, trim
+    models = list(models)
+    src: list = [None] * len(models)          # (alignment as read, its lines) of a model that
+    dropped: set = set()                      # is being cut, or False: it cannot be cut
+    while True:
+        loci, locus_of = build_loci(models, seq_order, known)
+        spans: dict = {}
+        for loc in loci:
+            spans.setdefault(loc.seq, []).append((loc.start, loc.end, loc.idx))
+        starts = {}
+        for seq, v in spans.items():
+            v.sort()
+            starts[seq] = [x[0] for x in v]
+        todo = {}
+        for i in range(known, len(models)):
+            m = models[i]
+            if len(m.exons) < 2 or src[i] is False:
+                continue
+            v, st = spans[m.seq], starts[m.seq]
+            bad = []
+            for x, (left, right) in enumerate(zip(m.exons, m.exons[1:])):
+                s, e = left[1], right[0]
+                j = bisect.bisect_left(st, s)
+                while j < len(v) and v[j][0] < e:
+                    if v[j][1] <= e and v[j][2] != locus_of[i]:
+                        bad.append(x)
+                        break
+                    j += 1
+            if bad:
+                todo[i] = bad
+        if not todo:
+            return models, {alignment_key(x[0]) for x in src if x}, dropped
+        lines = fetch({alignment_key(models[i]) for i in todo if src[i] is None})
+        gone = set()
+        for i, bad in todo.items():
+            if src[i] is None:
+                got = lines.get(alignment_key(models[i]))
+                src[i] = (models[i], got) if got else False
+            if src[i] is False:
+                continue
+            whole, got = src[i]
+            # models[i] may be what an earlier cut left of `whole`: find its coding parts
+            # among those of `whole` by position
+            at = [bisect.bisect_right([e[0] for e in whole.exons], e[0]) - 1
+                  for e in models[i].exons]
+            best, lo = None, 0
+            try:
+                for x in bad + [len(models[i].exons) - 1]:
+                    piece = trim(whole, got, at[lo], at[x])
+                    if piece is not None and (best is None or piece.pend - piece.pstart
+                                              > best.pend - best.pstart):
+                        best = piece
+                    lo = x + 1
+            except ValueError:                # the lines do not fit the model: leave it
+                src[i] = False
+                continue
+            if best is not None and best.pend - best.pstart >= MINIPROT_OUTC * whole.plen:
+                models[i] = best
+            else:
+                gone.add(i)
+                dropped.add(alignment_key(whole))
+        models = [m for i, m in enumerate(models) if i not in gone]
+        src = [x for i, x in enumerate(src) if i not in gone]
+
+
+def make_genome(gid: str, seqs: list, models: list, known: int = 0, recut=()) -> Genome:
     seq_order = {name: i for i, (name, _) in enumerate(seqs)}
     loci, locus_of = build_loci(models, seq_order, known)
-    return Genome(gid=gid, seqs=seqs, models=models, loci=loci, locus_of=locus_of)
+    return Genome(gid=gid, seqs=seqs, models=models, loci=loci, locus_of=locus_of,
+                  recut=frozenset(recut))
 
 
 # ------------------------------------------------------------------ gene models as GFF3

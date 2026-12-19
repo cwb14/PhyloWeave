@@ -15,7 +15,7 @@ import numpy as np
 
 from . import lift
 from .ks import pair_ks, peak, read_ks
-from .loci import Genome, make_genome
+from .loci import Genome, cut_nested, make_genome
 from .synteny import (MAX_GENE_DIST, MIN_BLOCK_ANCHORS, _UF, _chain, _collect, _ranks,
                       candidates)
 from .util import write_atomic
@@ -33,13 +33,19 @@ KINDS = ("syntenic", "tandem", "dispersed", "single")
 CACHE_VERSION = 1
 
 
-def widen(genome: Genome, wide_models) -> Genome:
+def widen(genome: Genome, wide_models, fetch=None) -> Genome:
     """The genome with the weaker matches added. Genes already known keep their name and place;
-    a gene seen only here is named <genome>_d000001, ..."""
+    a gene seen only here is named <genome>_d000001, ... With fetch (the --aln lines of the
+    weaker matches, see loci.cut_nested) no added match keeps an intron that holds a whole
+    other gene, known or new."""
     models = list(genome.models)
     seen = {(m.protein, m.seq, m.start, m.end, m.strand) for m in models}
+    seen |= genome.recut                  # found again here as they were before the cut
     models += [m for m in wide_models
                if (m.protein, m.seq, m.start, m.end, m.strand) not in seen]
+    if fetch is not None:
+        order = {name: i for i, (name, _) in enumerate(genome.seqs)}
+        models = cut_nested(models, order, len(genome.models), fetch)[0]
     out = make_genome(genome.gid, genome.seqs, models, known=len(genome.models))
     names: list = [None] * len(out.loci)
     for loc in genome.loci:
@@ -120,8 +126,9 @@ def covered(blocks: list) -> int:
 
 def analyze(args) -> tuple:
     """Everything for one genome. Writes duplicates/<genome>.{genes,pairs,blocks}.tsv."""
-    gid, pkl, gff, base, work, threads = args
-    genome = widen(Genome.load(pkl), lift.parse_gff(gff))
+    gid, pkl, gff, base, work, threads, cut_introns = args
+    genome = widen(Genome.load(pkl), lift.parse_gff(gff),
+                   (lambda keys: lift.alignments(gff, keys)) if cut_introns else None)
     kind, group = classify(genome)
     anchors, blocks = self_synteny(genome, group)
     os.makedirs(work, exist_ok=True)

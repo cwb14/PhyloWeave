@@ -1,2 +1,2 @@
 """PhyloWeave: synteny and species tree from genome assemblies."""
-__version__ = "1.4.0"
+__version__ = "1.5.0"
