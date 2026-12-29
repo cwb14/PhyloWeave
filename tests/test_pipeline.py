@@ -102,6 +102,12 @@ def test_species_tree_matches_the_true_history(finished_run):
     assert sorted(len(c.leaf_names()) for c in tree.children) == [1, 4]
     support = table(os.path.join(finished_run, "tree", "branch_support.tsv"))
     assert all(float(r["support"]) > 0.9 for r in support)
+    # the two other groupings of every branch, the more frequent first; the three shares add up
+    for r in support:
+        shares = [float(r[k]) for k in ("quartet_support", "alt1_quartet_support", "alt2_quartet_support")]
+        assert abs(sum(shares) - 1) < 0.01 and shares[1] >= shares[2]
+    ab = next(r for r in support if r["clade"] == "A,B")
+    assert {ab["alt1_clade"], ab["alt2_clade"]} == {"A,C,D", "B,C,D"}
 
 
 def test_identity_orders_pairs_like_ks(finished_run):
@@ -121,15 +127,38 @@ def test_figures_and_summaries_exist(finished_run):
         assert os.path.getsize(p) > 0, name
 
 
+def test_summary_tables_name_proteins_and_block_ks(finished_run, dataset):
+    """proteins.tsv: every protein with the gene it found in each genome. Blocks between genomes
+    carry the median Ks of their gene pairs. genomes.tsv counts the proteins that found a gene."""
+    import statistics
+    rows = table(os.path.join(finished_run, "proteins.tsv"))
+    with open(dataset["proteins"]) as fh:
+        names = [line[1:].split()[0] for line in fh if line.startswith(">")]
+    assert [r["protein"] for r in rows] == names
+    found = [r for r in rows if r["n_genomes"] != "0"]
+    assert len(found) == 2 * GENES_PER_CHROM and len(rows) - len(found) == 5    # five exist in no genome
+    genes = genes_at(finished_run, "A")
+    assert all(r["A"] in genes and r["orthogroups"].startswith("OG") for r in found)
+    counts = {r["genome"]: int(r["proteins_found"]) for r in table(os.path.join(finished_run, "genomes.tsv"))}
+    assert counts == {g: 2 * GENES_PER_CHROM for g in "ABCDO"}
+    ks = {}
+    for r in table(os.path.join(finished_run, "ks", "A.vs.C.ks.tsv")):
+        ks.setdefault(r["block"], []).append(float(r["Ks"]))
+    for b in table(os.path.join(finished_run, "synteny", "A.vs.C.blocks.tsv")):
+        assert abs(float(b["ks_median"]) - statistics.median(ks[b["block"]])) < 1e-5
+
+
 def test_rerun_resumes_without_recomputing(finished_run, dataset):
     from phyloweave.cli import main
     g = dataset["genomes"]
     stamp = os.path.getmtime(os.path.join(finished_run, "work", "miniprot", "A.gff"))
     tree_stamp = os.path.getmtime(os.path.join(finished_run, "tree", "species_tree.nwk"))
+    blocks_stamp = os.path.getmtime(os.path.join(finished_run, "synteny", "A.vs.B.blocks.tsv"))
     main(["-g", g["A"], g["B"], g["C"], g["D"], g["O"], "-p", dataset["proteins"],
           "-o", finished_run, "-t", "2", "--outgroup", "O", "--identity"])
     assert os.path.getmtime(os.path.join(finished_run, "work", "miniprot", "A.gff")) == stamp
     assert os.path.getmtime(os.path.join(finished_run, "tree", "species_tree.nwk")) == tree_stamp
+    assert os.path.getmtime(os.path.join(finished_run, "synteny", "A.vs.B.blocks.tsv")) == blocks_stamp
 
 
 def _run(dataset, out, ids, *extra):
@@ -444,6 +473,14 @@ def test_unsplit_polyploids_keep_their_genes_and_are_described(dataset, tmp_path
     assert leaf["H"].length + leaf[near].length < 0.01
     rows = {r["genome"]: r for r in table(out / "genomes.tsv")}
     assert int(rows["P"]["genes_in_tree"]) >= 70 and int(rows["H"]["genes_in_tree"]) >= 70
+    # a table for --subgenomes is suggested for H: each chromosome with the parent it came from
+    from phyloweave.pipeline import read_subgenomes
+    assert read_subgenomes(str(out / "subgenomes_suggested.tsv")) == {
+        "H": {"a1": "A", "a2": "A", "c1": "C", "c2": "C"}}
+    assert "subgenomes_suggested.tsv" in text and "H: 4 sequences" in text
+    evidence = table(out / "subgenomes_evidence.tsv")
+    assert {r["genome"] for r in evidence} == {"H"}
+    assert all(float(r["ks_median"]) < 0.01 for r in evidence if r["placed"] == "yes")
 
 
 def test_subgenomes_table_equals_separate_files(dataset, tmp_path):

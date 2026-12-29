@@ -26,15 +26,29 @@ Two genes in two genomes are candidate orthologs when the same reference protein
 
 Kept pairs are chained into blocks the way MCScan does: pairs within 20 genes of each other in both genomes are linked, and a block needs at least 4 pairs. A second pass repeats the linking while counting only genes that already sit in a block. It joins blocks that were split by genes without a partner (lineage-specific genes, pseudogenes, transposon fragments), and it cannot create a new pair. Small inversions (up to about 40 genes, twice the linking distance) stay inside the block they interrupt; larger ones become their own block with orientation `-`.
 
+A gene is paired with its best match, so the tables between two genomes do not list every copy. Where one genome has been duplicated since the split, or both carry copies of an older duplication, the other copies are found within each genome (section 6). In the run of 11 Brassica genomes, 36% of the 19,153 *A. thaliana* genes with a *B. rapa* partner have a further syntenic copy in *B. rapa*, left by its genome triplication, that is not listed with them. The dotplot of two genomes draws these further pairs in gray (new in 1.7): pairs reached from a listed pair through a syntenic duplicate inside either genome. They have no Ks of their own.
+
+Each block carries the median Ks of its gene pairs (`ks_median` in `synteny/<a>.vs.<b>.blocks.tsv`, new in 1.7; added once Ks is known). Most blocks lie at the Ks of the split. A block at a clearly higher Ks pairs copies of an older duplication, kept where the nearer copy was lost or not found: between *B. rapa* and *B. nigra*, 37 of 131 blocks, with 0.7% of the gene pairs, lie above Ks 0.25, at the triplication (0.31) and not at the split (0.16). PhyloWeave gives the number and does not label such blocks. A rule on position alone (a block lying inside a larger one in both genomes) marked 36 of these 37 but also 5 others, and 40 of 42 with 11 others between *B. oleracea* and radish.
+
 ## 3. Orthogroups
 
 Genes joined by syntenic pairs, in any pair of genomes, form an orthogroup. An orthogroup with at most one gene per genome is single-copy. Orthogroups with several genes from one genome (tandem duplicates, retained whole-genome duplicates, the two subgenomes of a polyploid given as one file) are used for the tree too, as long as no genome has more than four genes in them.
+
+Orthogroups follow the pairs, so they do not treat the copies of an old duplication alike. Two copies share an orthogroup where a tie or a third genome joins them, and otherwise the copy that is not the best match starts an orthogroup of its own, without the genomes that split off before the duplication. In the Brassica run, 1,380 of the 22,835 orthogroups with a *B. rapa* gene lack *A. thaliana* although a triplication copy of their *B. rapa* gene sits in an orthogroup that has it. Read an orthogroup as genes that are each other's best syntenic matches, not as every descendant of one ancestral gene.
+
+### Looking up a gene (`proteins.tsv`)
+
+`proteins.tsv` (new in 1.7) has one row per protein of the `-p` file, in file order: its name, the rest of its FASTA header as `description`, the number of genomes in which it found a gene, the orthogroups of those genes, and one column per genome with the genes. A protein found a gene when one of its alignments was kept for that gene (section 1), so a row holds near-equal copies (homeologs, recent duplicates) and not diverged ones; those are in `duplicates/`. A gene found by several proteins is in each of their rows. The *FLC* protein of *A. thaliana* (AT5G10140) has the three *B. rapa* copies in its row, on A02, A03 and A10, all in one orthogroup.
+
+`proteins_found` in `genomes.tsv` is the number of proteins with a gene in that genome. With *A. thaliana* proteins it is 99.9% of the 27,444 proteins in *A. thaliana* itself and 90.5 to 90.9% in the Brassica genomes and radish. It counts the reference's genes that were found. Genes the reference lacks are not counted anywhere; the check against public annotations below measures them.
 
 ## 4. Ks
 
 For every syntenic pair the two proteins are aligned (global, BLOSUM62, gap open 10, extend 0.5, free end gaps), the alignment is threaded back onto the codons, and KaKs_Calculator estimates Ka and Ks with the Yang and Nielsen (2000) method. Pairs with fewer than 50 aligned codons are skipped. Identical sequences are reported as Ks = 0, not dropped.
 
 `pairs.tsv` gives the median and the peak: the highest point of a smoothed distribution (Gaussian kernel, Silverman's bandwidth, Ks up to 2, at least 30 pairs). Fast genes and old duplicates form a long tail to the right that raises the median and leaves the peak in place. Between rice and *Brachypodium*, for example, the peak is 0.48 and the median 0.65.
+
+Ks grows with time at the rate of the lineages compared. Reading a duplication as older or younger than a split from their Ks assumes similar rates on both sides. Lineages differ: from tip to root, the branch lengths of the species tree differ up to 1.5-fold in the Brassica run (0.20 to 0.31) and in the run of 8 grasses (0.22 to 0.36). Where a duplication and a split lie close in Ks, check the gene trees (`tree/duplicated_genes.tsv`) before ordering them.
 
 `ks.pdf` shows one distribution per genome pair and one for the duplicates within each genome (section 6). With more than 8 genomes it has two pages: a heatmap of the medians, and the species tree with the distributions. The duplicates of each genome are level with its name in the tree. Below them, each numbered split has a row, youngest first, that pools all genome pairs the split separates. Its label names one genome from each side and counts the others: `B. rapa +2 | B. napus C +2` separates two groups of three.
 
@@ -48,6 +62,13 @@ Each internal branch gets two numbers in `tree/branch_support.tsv`:
 
 - **support**: ASTRAL's local posterior probability, the confidence that the branch is real. For some branches with two frequent alternatives among thousands of gene trees, ASTRAL-Pro returns no number. PhyloWeave then computes the same quantity from the quartet counts ASTRAL-Pro reports (Sayyari and Mirarab 2016, [doi:10.1093/molbev/msw079](https://doi.org/10.1093/molbev/msw079)).
 - **quartet_support**: the share of gene-tree quartets that agree with the branch. One third means the gene trees carry no signal for it; values well below 1 with high support mean real conflict among genes (incomplete lineage sorting or gene flow), not a weak branch.
+
+Four groups meet at an internal branch, two on each side, and they can be joined in three ways. The tree shows one. The table names the other two (new in 1.7), the more frequent first:
+
+- **alt1_clade**, **alt2_clade**: the group of genomes that would stand in the tree in place of `clade`, one half of the clade joined with the clade's sister. For a branch at the root, where no side is the sister, the smaller side of the grouping is written.
+- **alt1_quartet_support**, **alt2_quartet_support**: the share of gene-tree quartets for each. The three shares of a branch add up to 1.
+
+Incomplete lineage sorting alone gives the two alternatives equal shares. A clear difference between them points to gene flow or hybridization between the groups the larger one joins, to old duplicates taken for orthologs, or to a polyploid given as one file. Radish in the Brassica run is an example: it sits beside the B genomes in 48% of quartets and beside the A and C genomes in 36%, while the grouping without radish, B with A and C, has 17%. PhyloWeave gives the shares and no test, because neighboring genes share their history and gene trees are not independent draws. The shares are ASTRAL-Pro's (`q2`, `q3`); which grouping each stands for was confirmed by counting the three groupings in the gene trees, on the four branches of the test runs where the two shares differ clearly. The columns are `NA` for a branch without shares from ASTRAL-Pro.
 
 The tree is rooted on `--outgroup`. Without it the tree is midpoint-rooted, which is only a display choice, and the log says so.
 
@@ -73,6 +94,10 @@ One gene per genome goes into the branch-length alignment. An orthogroup is used
 ### Subgenomes (`--subgenomes`)
 
 The table (genome ID, sequence name, subgenome; tabs or spaces; `#` lines ignored) is applied before anything else: each listed genome is written as one FASTA per subgenome under `work/subgenomes/`, named `<genome>_<subgenome>`, and every later step treats these as separate genomes. The result is the same as giving the subgenomes as separate files. Sequences of a listed genome that are not in the table are left out, and the log counts them. A sequence name that is not in the genome stops the run.
+
+**A suggested table** (`subgenomes_suggested.tsv`, new in 1.7). When a genome is reported as carrying two ancestries and the two relatives named for it are genomes of the run with one ancestry each, PhyloWeave writes the table. A subgenome is closer to the lineage it came from, so its genes have a lower Ks to that relative, and more of them pair with it: with the other relative a gene pairs only where its counterpart in the other subgenome is not the better match. A sequence goes with the relative that has the most syntenic gene pairs with it, if that relative also has the lower median Ks. A median counts from 30 gene pairs on, and the relative a sequence goes with needs that many. A sequence with fewer, or on which the two disagree, is left out of the table. `subgenomes_evidence.tsv` gives the gene pairs and the median Ks of every sequence to each relative. The log names both files. The subgenomes are named after the relatives; rename them in the third column as you like. To use the table, run again with `--subgenomes` and a new output directory.
+
+The suggestion needs both parents, or close relatives of both, in the run. Without them nothing is written. It is made for two ancestries and has not been tried on a polyploid with three, where only the two relatives named can be told apart. Chromosomes that exchanged segments between subgenomes are placed whole, by the majority of their genes.
 
 ## 6. Duplicated genes (`duplicates/`)
 
@@ -172,7 +197,7 @@ python -m phyloweave.chronogram dated.timetree.nex -o chronogram --dates splits.
 
 ## Reruns
 
-Each step writes its results once and reuses them when the same command is run again, so an interrupted run resumes and a genome can be added without redoing the others. Input files are recognized by their content: if a genome, the protein file or the `--subgenomes` table has changed since the output directory was made, PhyloWeave stops and asks for a new directory or `--force`, which starts over. A subgenome counts as changed when it holds other sequences than before. An output directory made with version 1.0 gets its tree built again; everything else in it is reused. One begun with an older version goes on building its genes without the rules of section 1 that came later (the cut in 1.5, the split in 1.6), so that everything in it rests on genes built the same way; the log says so, and `--force` or a new directory applies them.
+Each step writes its results once and reuses them when the same command is run again, so an interrupted run resumes and a genome can be added without redoing the others. Input files are recognized by their content: if a genome, the protein file or the `--subgenomes` table has changed since the output directory was made, PhyloWeave stops and asks for a new directory or `--force`, which starts over. A subgenome counts as changed when it holds other sequences than before. An output directory made with version 1.0 gets its tree built again; everything else in it is reused. One begun with an older version goes on building its genes without the rules of section 1 that came later (the cut in 1.5, the split in 1.6), so that everything in it rests on genes built the same way; the log says so, and `--force` or a new directory applies them. The tables and columns that are new in 1.7 (`proteins.tsv`, the median Ks of blocks, the other groupings of tree branches, the suggested `--subgenomes` table) and the gray pairs in the dotplots are added to an older run when its command is run again; they are read from what the run already holds, and nothing is computed again.
 
 ## Fixed settings
 
@@ -196,6 +221,7 @@ Each step writes its results once and reuses them when the same command is run a
 | Orthogroup occupancy | ≥ 50% of genomes, ≥ 4 | Majority rule; four is the smallest informative gene tree. |
 | Genes per genome in a tree orthogroup | ≤ 4 | The copy limit above. |
 | Genome reported as having two ancestries | > 50% of its gene trees | Majority rule. |
+| Suggested `--subgenomes` table: sequence placed | with the relative that has the most gene pairs, at least 30, and the lower median Ks | Two lines of evidence that must agree. 30 is the number a Ks peak needs; a relative with fewer pairs has no median to set against it. No margin is asked of either: the evidence table gives both. |
 | Gene-tree branches read for duplicated genes | support ≥ 0.95 | The conventional level. Closely related genomes are joined in a random order in many gene trees. |
 | Duplicated genes: miniprot `--outs` | 0.5 | Majority rule: at least half of the protein's best score. The limit on rough matches (`-p 0.3`) lies below it, so that it decides. |
 | Duplicated genes: score margin | 0.7 | The usual C-score when several rounds of duplication are wanted. |
@@ -218,6 +244,7 @@ Each step writes its results once and reuses them when the same command is run a
 | Check | Result |
 |---|---|
 | Genes: *A. thaliana* proteins placed on the *A. thaliana* genome, against the TAIR10 annotation | 99.1% of 27,444 genes at the annotated place and strand; 95.5% with the exact coding span |
+| Genes: *A. thaliana* proteins on *B. rapa* and *B. oleracea* (Ks to *A. thaliana* 0.39 at the peak), against the coding genes of the public annotations of the same assemblies (RefSeq GCF_000309985.3 and GCF_000695525.1) | 29,305 of 40,793 (71.8%) and 66.9% of 42,414 annotated genes have a PhyloWeave gene on the same strand that shares at least half of the shorter coding sequence; 86.4% and 81.1% counting genes found only by the wider search of section 6. Of PhyloWeave's genes, 96.4% and 95.0% match an annotated gene |
 | Genes: joined copies that were split, against the public annotations of the same *B. rapa* and *B. oleracea* assemblies (RefSeq GCF_000309985.3 and GCF_000695525.1) | The gene now agrees better in 220 of 270 and 236 of 338, worse in 25 and 51; at least 95% of its coding bases match in 121 and 135, before in 3 and 1 |
 | Genes: introns of at least 2 kb that hold a whole other gene, before the cut of section 1, against the public annotation of the same *B. rapa* assembly (RefSeq GCF_000309985.3) | 15 of 161 are in the annotation, against 582 of 1,012 that hold none |
 | Synteny: against MCScan (JCVI) on 26 genome pairs from plants, a fungus, fish and oyster | Same gene pairs (98.7% of PhyloWeave's pairs are also MCScan's) in fewer, longer blocks: 53 vs 77 blocks per pair, spanning 97.0% vs 94.5% of the genome (medians) |
@@ -228,11 +255,13 @@ Each step writes its results once and reuses them when the same command is run a
 | Duplicated genes: the same two genomes with their gene order shuffled (5 times) | 1 to 2 blocks on average, against 107 and 551 in the real order |
 | Duplicated genes: 8 grasses | Every genome peaks at Ks 0.84 to 0.97, above every split between them (0.60 at most), as expected of the [genome duplication older than the cereals](https://doi.org/10.1073/pnas.0307901101) |
 | Duplicated genes: 9 Brassica genomes and subgenomes, and radish | All peak at Ks 0.31 to 0.33: one shared event, older than the splits among them (0.18 at most) and younger than their split from Arabidopsis (0.39) |
+| Suggested `--subgenomes` table: the same five polyploids, whose chromosome names give the subgenome | All 82 chromosomes placed, each with the right parent (19, 18, 17, 14 and 14). Median Ks to the right parent 0.000 to 0.030, to the other 0.054 to 0.187; 67 to 94% of a chromosome's gene pairs are with the right parent |
+| Tree: the two other groupings of a branch, against counts of the three groupings in the gene trees themselves | The same grouping is the more frequent one on all four branches where the two shares differ clearly (three in the Brassica run, one in *Poa*) |
 | `--subgenomes`: *B. napus* divided by a table, against its A and C subgenomes given as two files | Identical genes, gene pairs, orthogroups, Ks and tree |
 | Ks: against ParaAT + KaKs_Calculator on 6 Arabidopsis pairs | Medians agree within 0.001 |
 | Viewer: *FLC* region of the 11 Brassica genomes, every copy open (51 rows), against the run's tables | The 1,178 genes and 134 direct ribbons drawn are exactly the genes and gene pairs in the tables |
 
-The checks on split copies and those on the 11 Brassica genomes (tree, Ks, viewer) were measured with version 1.6, the two other checks on genes with 1.5, and the rest before either rule of section 1 existed.
+The checks on split copies and those on the 11 Brassica genomes (tree, Ks, viewer) were measured with version 1.6, as were the genes found with proteins of another genus; the suggested table and the other groupings with 1.7, on the tables of earlier runs; the two other checks on genes with 1.5; and the rest before either rule of section 1 existed.
 
 | Run | Threads | Time |
 |---|---|---|
@@ -249,7 +278,7 @@ Memory is set by the protein alignment: about 13 GB per Gb of genome, for each g
 
 ## Known limits
 
-- **The protein set decides what can be found.** A gene with no homolog among the proteins is invisible. Proteins from the same family or order work well; a distant reference still gives the tree and the blocks but fewer genes.
+- **The protein set decides what can be found.** A gene with no homolog among the proteins is invisible. Proteins from the same family or order work well; a distant reference still gives the tree and the blocks but fewer genes. With proteins of another genus of the same family, about 70% of the genes in a genome's own annotation were found (see Checks). About half of the others are copies that only the wider search of section 6 finds; the rest were found by neither search.
 - **Polyploids given as one file.** The genome is one row in the figure and one tip in the tree. For an allopolyploid that tip shows one of its two ancestries, and its branch length rests on the genes kept in two copies. Such a tip also pulls its parent lineages toward each other: with the three Brassica allotetraploids given as one file each, radish moved from beside the B genomes to outside all Brassica genomes, on a branch of nearly zero length. When the tree matters, split the polyploid. An allopolyploid that has lost most of its duplicates is not recognized as one and is treated like a diploid. Genes with more than four copies in a genome are left out, so an octoploid is the limit.
 - **Genes are not an annotation.** The gene models are protein alignments: no UTRs, no alternative isoforms, no genes absent from the protein set. A gene with another gene inside one of its introns is cut short or lost (section 1). Long introns that hold no gene are kept as aligned, and many are not real: in *B. rapa* only 18 of the 54 longer than 10 kb are in the public annotation (of 102 before copies were split).
 - **Fragmented assemblies.** Blocks cannot span contig breaks, and a contig with fewer than four syntenic genes carries no block.
@@ -266,6 +295,8 @@ Things PhyloWeave leaves to you or to other tools:
 - **Converting annotations.** `--standardize` rewrites the genome sequences only. A GFF or BED that belongs to a reversed chromosome is not converted.
 - **Hand-set figure layout.** Which sequences are drawn, and their order and direction, are chosen automatically, and the rows follow the tree. To leave a sequence out, remove it from the FASTA. The PDFs are vector files with editable text for final touches.
 - **BUSCO.** Genes come only from the proteins given with `-p`. No BUSCO gene set is used and no completeness score is reported.
-- **Assigning chromosomes to subgenomes.** `--subgenomes` takes the assignment from you; PhyloWeave does not infer it.
+- **Assigning chromosomes to subgenomes without the parents.** PhyloWeave suggests the `--subgenomes` table only for an allopolyploid whose two parents, or close relatives of them, are in the run. Otherwise the assignment comes from you.
+- **Every copy of a gene between two genomes.** Each gene is paired with its best syntenic match (section 2). Orthogroups that hold all copies of an old duplication, and blocks labeled as older than the split, are not made.
+- **A list of rearrangements.** Inverted and translocated blocks are in the tables, but a block boundary can also come from the assembly or the chaining: of 54 inverted regions against *B. rapa* found in three assemblies of the C genome, 15 were in all three.
 - **Other kinds of tree.** One method is used. For a concatenation tree, the neutral sites are in `tree/fourfold_sites.fa` (one row per genome) and the codon alignments in `tree/alignments/` (one row per gene, so a genome can have several).
 - **Options for the fixed settings.** The values in the table above cannot be changed from the command line.

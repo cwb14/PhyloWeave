@@ -223,6 +223,91 @@ def _astral_supports(tree_text: str):
     return root, info
 
 
+def _astral_alternatives(tree_text: str) -> dict:
+    """The two other ways to join the four groups that meet at a branch, each with its share of
+    the gene-tree quartets (ASTRAL-Pro's q2 and q3, written with -u 2).
+
+    At a branch meet the two children of ASTRAL-Pro's node (first and second, in the order it
+    writes them), the node's sister and the rest of the tree. q2 is the share for first with
+    sister, q3 for second with sister. This was read off real runs by counting the three
+    groupings in the gene trees themselves: it held on every branch whose two shares differ.
+    Returns {branch: ((q2, grouping), (q3, grouping))}, branches and groupings named as
+    newick.splits names them. A branch is left out when ASTRAL-Pro wrote no shares for it, or
+    when its node does not have two children, one sister and a rest beyond them.
+    """
+    root = newick.parse(tree_text)
+    names = frozenset(root.leaf_names())
+    anchor = min(names)
+    under = {}
+    for n in reversed(list(root.walk())):
+        under[id(n)] = (frozenset([n.name]) if n.is_leaf
+                        else frozenset().union(*(under[id(c)] for c in n.children)))
+
+    def side(group):
+        return names - group if anchor in group else group
+
+    out = {}
+    for n in root.walk():
+        up = n.parent
+        if len(n.children) != 2 or up is None or up.parent is None or len(up.children) != 2:
+            continue
+        val = dict(re.findall(r"(\w+)=([^;\]]+)", n.note))
+        q2, q3 = _number(val.get("q2")), _number(val.get("q3"))
+        if q2 is None or q3 is None:
+            continue
+        first, second = (under[id(c)] for c in n.children)
+        sister = next(under[id(c)] for c in up.children if c is not n)
+        out[side(under[id(n)])] = ((q2, side(first | sister)), (q3, side(second | sister)))
+    return out
+
+
+def _alternative_clades(node, alternatives) -> list:
+    """[(share, genomes)] for the branch above node, the more frequent grouping first. A
+    grouping is written as the clade that would stand in the tree in place of node's: one
+    child of node joined with node's sister. Where node hangs from the root, no side is the
+    rest of the tree, and the smaller side of the grouping is written."""
+    root = node
+    while root.parent is not None:
+        root = root.parent
+    names = frozenset(root.leaf_names())
+    rest = names - frozenset(node.parent.leaf_names()) if node.parent is not None else frozenset()
+    out = []
+    for share, group in alternatives:
+        other = names - group
+        if rest:
+            clade = other if group & rest else group
+        else:
+            clade = min(group, other, key=lambda x: (len(x), sorted(x)))
+        out.append((share, sorted(clade)))
+    return sorted(out, key=lambda x: (-x[0], x[1]))
+
+
+def add_alternatives(outdir: str, workdir: str) -> None:
+    """Add the two other groupings of every branch to branch_support.tsv: four columns, the more
+    frequent grouping first, NA where ASTRAL-Pro gave no shares. They are read from the finished
+    tree and from ASTRAL-Pro's own tree in the work folder, so a tree built before these columns
+    existed gets them without being built again. Without ASTRAL-Pro's tree (three genomes, or a
+    work folder that is gone), and where the columns are there already, nothing is done."""
+    table, raw = os.path.join(outdir, "branch_support.tsv"), os.path.join(workdir, "astral.nwk")
+    if not os.path.exists(table) or not os.path.exists(raw):
+        return
+    with open(table) as fh:
+        lines = fh.read().splitlines()
+    if not lines or "alt1_clade" in lines[0].split("\t"):
+        return
+    with open(raw) as fh:
+        alternatives = _astral_alternatives(fh.read())
+    branch = {",".join(sorted(node.leaf_names())): (side, node) for side, node in
+              newick.splits(newick.read_file(os.path.join(outdir, "species_tree.nwk"))).items()}
+    out = [lines[0] + "\talt1_clade\talt1_quartet_support\talt2_clade\talt2_quartet_support"]
+    for line in lines[1:]:
+        side, node = branch.get(line.split("\t")[0], (None, None))
+        other = _alternative_clades(node, alternatives.get(side, ())) if node is not None else []
+        out.append(line + "\t" + "\t".join(
+            [f"{','.join(names)}\t{share:.3f}" for share, names in other] or ["NA\tNA"] * 2))
+    write_atomic(table, "\n".join(out) + "\n")
+
+
 def _number(text):
     """A finite number, or None."""
     try:
@@ -594,6 +679,7 @@ def build(ids: list, pkl_of: dict, og_table: str, outdir: str, workdir: str, thr
         if pp is not None and round(pp, 3) < 0.95:
             low += 1
     write_atomic(os.path.join(outdir, "branch_support.tsv"), "\n".join(rows) + "\n")
+    add_alternatives(outdir, workdir)
     summary["internal_branches"] = len(final)
     summary["branches_below_0.95"] = low
     return summary

@@ -15,6 +15,7 @@ Give PhyloWeave a set of genome FASTA files and the proteins of one related spec
 - **Ks** of every syntenic gene pair, to date divergences and duplications.
 - **Duplicated genes** inside each genome, sorted into whole-genome, tandem and dispersed copies.
 - **A species tree** from syntenic genes, with support and gene-tree conflict for each branch.
+- **A gene lookup table**: every protein you supplied with the genes it found in each genome.
 - **Nucleotide identity** along chromosomes (optional, `--identity`).
 - **A [microsynteny viewer](#microsynteny-viewer)**: one HTML file to look up any gene or region across all genomes and save it as a figure.
 
@@ -102,7 +103,7 @@ A polyploid can be given in three ways.
 |---|---|
 | One FASTA per subgenome | A row in the figure and a tip in the tree for each subgenome |
 | One FASTA and `--subgenomes table.tsv` | The same, from a three-column table |
-| One FASTA | One row and one tip. Its duplicated genes still build the tree, and PhyloWeave tells you when the copies [come from two different ancestors](docs/methods.md#duplicated-genes-treeduplicated_genestsv) |
+| One FASTA | One row and one tip. Its duplicated genes still build the tree, and PhyloWeave tells you when the copies [come from two different ancestors](docs/methods.md#duplicated-genes-treeduplicated_genestsv). If both parents are in the run, it also writes the table for you |
 
 The table has three columns: genome name, sequence name, subgenome.
 
@@ -113,6 +114,8 @@ Brassica_napus  chrC01  C
 ```
 
 The subgenomes are then called `Brassica_napus_A` and `Brassica_napus_C`, and the syntenic pairs between them are homoeologs. Sequences you do not list are left out.
+
+**No table yet?** Run the polyploid as one FASTA together with its two diploid parents, or close relatives of them. When its gene copies come from two ancestors, PhyloWeave writes `subgenomes_suggested.tsv`: every chromosome with the parent that most of its genes pair with and are closest to. Check it against `subgenomes_evidence.tsv` (gene pairs and median Ks to each parent), then run again with `--subgenomes results/subgenomes_suggested.tsv` and a new `-o`.
 
 ## Outputs
 
@@ -126,27 +129,29 @@ Start with `phyloweave.pdf`. Every figure is saved as PDF (vector) and PNG (300 
 | `ks.pdf` | Ks between genomes and within each genome. With more than 8 genomes: a heatmap, then the distributions beside the tree |
 | `dotplots/` | Genome against genome, and each genome against itself, colored by Ks. Beyond 8 genomes, only neighbors in the main figure are compared |
 | `identity.pdf` | Nucleotide identity along chromosomes (`--identity`) |
-| `genomes.tsv` | Per genome: size, genes found, and how many are duplicated |
+| `genomes.tsv` | Per genome: size, genes found, how many of your proteins found a gene, and how many genes are duplicated |
 | `pairs.tsv` | Per pair: syntenic gene pairs, blocks, share of each genome inside blocks, median and peak Ks |
 | `orthogroups.tsv` | Syntenic orthologs across all genomes, one row per group |
+| `proteins.tsv` | One row per protein of your `-p` file: its description, the genes it found in each genome, and their orthogroup. Look a gene up here by the name you know |
 | `chromosomes.tsv` | Every chromosome matched to a chromosome of the first genome, and whether it runs the same way |
-| `tree/` | Species tree (`species_tree.nwk`), branch support, gene trees and alignments |
+| `tree/` | Species tree (`species_tree.nwk`), branch support with the two competing groupings of every branch, gene trees and alignments |
 | `duplicates/` | Per genome: the kind and copies of every gene, its syntenic pairs with Ks, and the duplicated blocks |
-| `synteny/`, `ks/`, `genes/` | Gene pairs and blocks; Ka and Ks of every pair; gene positions, proteins and coding sequences, and the gene models as `genes/<genome>.gff3` (1-based, as GFF3 is) |
+| `synteny/`, `ks/`, `genes/` | Gene pairs and blocks, each block with its median Ks; Ka and Ks of every pair; gene positions, proteins and coding sequences, and the gene models as `genes/<genome>.gff3` (1-based, as GFF3 is) |
 | `standardized/` | The genomes with matching chromosome names and directions (`--standardize`) |
+| `subgenomes_suggested.tsv` | A table for `--subgenomes`, written when a genome looks like an [allopolyploid given as one file](#polyploids) and both parents are in the run |
 
 Coordinates in all tables are 0-based, half-open, as in BED. The GFF3 files and the viewer count from 1.
 
 | `ks.pdf`, page 1 | `ks.pdf`, page 2 | `dotplots/` |
 |---|---|---|
-| ![Median Ks between every pair of Brassica genomes](docs/img/ks.png) | ![Species tree with the Ks distribution of the duplicates in each genome beside its name, over the Ks distribution of each numbered split](docs/img/ks_splits.png) | ![Dotplot of cabbage against radish, colored by Ks](docs/img/dotplot.png) |
+| ![Median Ks between every pair of Brassica genomes](docs/img/ks.png) | ![Species tree with the Ks distribution of the duplicates in each genome beside its name, over the Ks distribution of each numbered split](docs/img/ks_splits.png) | ![Dotplot of cabbage against radish, colored by Ks, with the further copies left by the Brassica genome triplication in gray](docs/img/dotplot.png) |
 
 **Reading the results**
 
 - **Ribbons.** A ribbon that keeps its color and chromosome is conserved synteny. A color that moves to another chromosome is a translocation or fusion. A crossed ribbon is an inversion.
-- **Ks.** Synonymous substitutions per site between two gene copies. Larger means older: age = Ks / (2 × substitution rate per year). Use the peak for dates, or the median when the peak is at zero. Above about 2, Ks no longer tells ages apart.
-- **Dotplots.** A diagonal is a syntenic block. Diagonals at a clearly higher Ks are older duplicates.
-- **Tree branches.** *support* is the confidence that a branch is real (values below 0.95 are printed on the figure). *quartet_support* is the share of genes that agree with it. High support with low quartet support is a real branch on which many genes disagree, as after rapid speciation or hybridization. Branch lengths are substitutions, not years; [one more command](docs/methods.md#dating-the-tree) dates the tree.
+- **Ks.** Synonymous substitutions per site between two gene copies. Larger means older: age = Ks / (2 × substitution rate per year). Use the peak for dates, or the median when the peak is at zero. Above about 2, Ks no longer tells ages apart. Comparing Ks between lineages (is this duplication older than that split?) assumes they evolve at similar rates; the tip-to-root lengths in the tree show whether they do.
+- **Dotplots.** A diagonal is a syntenic block. Diagonals at a clearly higher Ks are older duplicates. Gray dots are further copies: between two genomes PhyloWeave pairs each gene with its best syntenic match, and the gray dots add the pairs reached through a duplicate inside either genome. After a genome triplication, two of the three copies are often gray.
+- **Tree branches.** *support* is the confidence that a branch is real (values below 0.95 are printed on the figure). *quartet_support* is the share of genes that agree with it. High support with low quartet support is a real branch on which many genes disagree, as after rapid speciation or hybridization. `alt1` and `alt2` in `tree/branch_support.tsv` are the two other ways to join the groups that meet at the branch, with the share of genes behind each. Rapid speciation alone leaves the two about equal; one clearly ahead of the other points to gene flow or hybridization, or to old duplicates taken for orthologs. Branch lengths are substitutions, not years; [one more command](docs/methods.md#dating-the-tree) dates the tree.
 - **Chromosomes.** A `match_share` near 1 is a one-to-one homolog of the reference chromosome. A low value is a rearranged chromosome.
 - **Identity** counts only the bases that align, so read it with `nt_aligned_share` in `pairs.tsv`.
 
@@ -155,9 +160,10 @@ Coordinates in all tables are 0-based, half-open, as in BED. The GFF3 files and 
 | Check | Result |
 |---|---|
 | Genes, against the TAIR10 annotation of *A. thaliana* | 99.1% of 27,444 genes at the right place |
+| Genes of *B. rapa* and *B. oleracea* found with *A. thaliana* proteins (another genus), against their public annotations | 72% and 67% of the annotated genes, 86% and 81% with the copies found in the [search for duplicates](#duplicated-genes). 96% and 95% of the genes found match an annotated gene |
 | Synteny, against MCScan on 26 genome pairs (plants, a fungus, fish, oyster) | 98.7% of the gene pairs are also MCScan's, in fewer and longer blocks |
 | Trees of Brassica (11 genomes) and of 8 grasses | Every Brassica subgenome sits beside its diploid parent; the accepted grass tree. Full support on every branch |
-| Five allopolyploids, each given as one file | All five recognized, with the right two parents |
+| Five allopolyploids, each given as one file | All five recognized, with the right two parents. All 82 of their chromosomes go to the right parent in the suggested `--subgenomes` table |
 | Duplicated genes of *A. thaliana* and *B. rapa* | 107 and 551 blocks; 1 to 2 when the gene order is shuffled |
 
 | Run | Threads | Time |
@@ -170,7 +176,8 @@ These times are from a busy shared server. Plan for at least 13 GB of memory per
 
 **Know the limits**
 
-- A gene is found only if your protein set has a homolog of it.
+- A gene is found only if your protein set has a homolog of it. With proteins of another genus, expect about seven in ten of a genome's own genes; `proteins_found` in `genomes.tsv` counts how many of your proteins found a gene.
+- Between two genomes, each gene is paired with its best syntenic match. The other copies left by a whole-genome duplication are in `duplicates/` of the genome that holds them, and gray in the dotplots.
 - The gene models are protein alignments, not an annotation: no UTRs, no isoforms.
 - Blocks cannot cross contig breaks, so chromosome-scale assemblies work best.
 - An allopolyploid given as one file gets one tip, which shows only one of its two ancestries.

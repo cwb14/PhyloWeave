@@ -7,11 +7,13 @@ import json
 import os
 import re
 import shutil
+from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from itertools import combinations
+from statistics import median
 
-from . import copies, lift, newick, orthogroups, standardize
+from . import copies, lift, newick, orthogroups, standardize, subgenomes
 from .loci import Genome, make_genome, write_gff3
 from .synteny import pair_synteny
 from .util import (MemoryGate, available_memory, die, file_digest, log, open_maybe_gz,
@@ -591,7 +593,33 @@ def stage_ks(cfg: Config) -> dict:
             from .ks import peak, read_ks
             st["ks_peak"] = peak([r[4] for r in read_ks(cfg.path("ks", pair_name(a, b) + ".ks.tsv"))])
     write_atomic(stats_path, json.dumps(stats, indent=1) + "\n")
+    for a, b in pairs:
+        add_block_ks(cfg.path("synteny", pair_name(a, b) + ".blocks.tsv"),
+                     cfg.path("ks", pair_name(a, b) + ".ks.tsv"))
     return {pair_name(a, b): stats[pair_name(a, b)] for a, b in pairs}
+
+
+def add_block_ks(blocks_tsv: str, ks_tsv: str) -> None:
+    """Give every block of a genome pair the median Ks of its gene pairs, as the last column
+    (ks_median; NA when no pair of the block has a Ks). Blocks are found before Ks is known,
+    so the column is added here; a table that already says the same is not written again."""
+    by = defaultdict(list)
+    with open(ks_tsv) as fh:
+        fh.readline()
+        for line in fh:
+            f = line.split("\t")
+            by[f[2]].append(float(f[4]))
+    with open(blocks_tsv) as fh:
+        old = fh.read()
+    lines = [line.split("\t") for line in old.splitlines()]
+    if not lines:
+        return
+    width = len(lines[0]) - (lines[0][-1] == "ks_median")
+    new = ["\t".join(lines[0][:width] + ["ks_median"])]
+    for f in lines[1:]:
+        new.append("\t".join(f[:width] + [f"{median(by[f[0]]):.5f}" if f[0] in by else "NA"]))
+    if "\n".join(new) + "\n" != old:
+        write_atomic(blocks_tsv, "\n".join(new) + "\n")
 
 
 # ------------------------------------------------------------------ stage 5: tree
@@ -606,6 +634,8 @@ def stage_tree(cfg: Config) -> dict:
         with open(stats_path) as fh:
             old = json.load(fh)
         if old.get("key") == key:
+            tree.add_alternatives(os.path.join(cfg.outdir, "tree"),       # a tree built before 1.7
+                                  os.path.join(cfg.outdir, "work", "tree"))
             return old["stats"]
         if old.get("key", {}).get("ids") != cfg.ids:      # genome set changed: start clean
             shutil.rmtree(os.path.join(cfg.outdir, "tree"), ignore_errors=True)
@@ -789,21 +819,57 @@ def stage_viewer(cfg: Config) -> None:
 
 # ------------------------------------------------------------------ driver
 
+def write_proteins(cfg: Config) -> dict:
+    """proteins.tsv: every protein of the -p file with the genes it found in each genome.
+
+    A protein found a gene when one of its alignments is among those kept for that gene
+    (genes/<genome>.gff3 lists them). The description is the rest of the protein's FASTA
+    header. Returns {genome: number of proteins that found a gene in it}."""
+    from .loci import read_gff3
+    names, text = [], {}
+    with open_maybe_gz(cfg.proteins) as fh:
+        for line in fh:
+            if line.startswith(">"):
+                f = line[1:].split(None, 1)
+                if f and f[0] not in text:
+                    names.append(f[0])
+                    text[f[0]] = " ".join(f[1].split()) if len(f) > 1 else ""
+    og_of = {}
+    for og, _, members in orthogroups.read_table(cfg.path("orthogroups.tsv")):
+        for group in members.values():
+            for gene in group:
+                og_of[gene] = og
+    found = {}
+    for g in cfg.ids:                       # genes are listed along the genome
+        found[g] = defaultdict(list)
+        for gene, (_, proteins) in read_gff3(cfg.path("genes", g + ".gff3"))[1].items():
+            for p in proteins:
+                found[g][p].append(gene)
+    rows = ["protein\tdescription\tn_genomes\torthogroups\t" + "\t".join(cfg.ids)]
+    for p in names:
+        cells = [",".join(found[g].get(p, ())) for g in cfg.ids]
+        ogs = sorted({og_of[x] for g in cfg.ids for x in found[g].get(p, ()) if x in og_of})
+        rows.append(f"{p}\t{text[p]}\t{sum(1 for c in cells if c)}\t{','.join(ogs)}\t"
+                    + "\t".join(cells))
+    write_atomic(cfg.path("proteins.tsv"), "\n".join(rows) + "\n")
+    return {g: len(found[g]) for g in cfg.ids}
+
+
 def write_summary(cfg: Config, genes: dict, syn: dict, ks: dict, tr: dict, dup: dict,
-                  ident=None) -> None:
+                  ident=None, found=None) -> None:
     def na(v):
         return "NA" if v is None else v
 
     rows = ["genome\tsize_bp\tsequences\tgenes\tintact_genes\tgenes_in_tree\tgenes_compared_with_self"
             "\tsyntenic_duplicates\ttandem_duplicates\tdispersed_duplicates\tsingle_genes\tduplicated_share"
-            "\tduplicate_ks_peak"]
+            "\tduplicate_ks_peak\tproteins_found"]
     in_tree = tr.get("genes_per_genome", {})
     for g in cfg.ids:
         s = genes[g]
         rows.append(f"{g}\t{s['bp']}\t{s['sequences']}\t{s['genes']}\t{s['intact_genes']}\t"
                     f"{in_tree.get(g, 'NA')}\t{dup[g]['compared']}\t{dup[g]['syntenic']}\t{dup[g]['tandem']}\t"
                     f"{dup[g]['dispersed']}\t{dup[g]['single']}\t{dup[g]['share']}\t"
-                    f"{na(dup[g]['ks_peak'])}")
+                    f"{na(dup[g]['ks_peak'])}\t{na((found or {}).get(g))}")
     write_atomic(cfg.path("genomes.tsv"), "\n".join(rows) + "\n")
     rows = ["genome_a\tgenome_b\tsyntenic_gene_pairs\tblocks\tsyntenic_share_a\tsyntenic_share_b"
             "\tks_median\tks_q25\tks_q75\tks_peak" + ("\tnt_identity\tnt_aligned_bp\tnt_aligned_share" if ident else "")]
@@ -832,7 +898,8 @@ def run_all(cfg: Config) -> None:
     tr = stage_tree(cfg)
     dup = stage_duplicates(cfg)
     ident = stage_identity(cfg) if cfg.identity and cfg.pairs() else None
-    write_summary(cfg, genes, syn, ks, tr, dup, ident)
+    write_summary(cfg, genes, syn, ks, tr, dup, ident, write_proteins(cfg))
+    suggested = subgenomes.suggest(cfg.outdir, cfg.ids)
     stage_chromosomes(cfg)
     stage_figures(cfg)
     stage_viewer(cfg)
@@ -857,6 +924,12 @@ def run_all(cfg: Config) -> None:
                if tr.get("branches_below_0.95") else ""))
         for note in tr.get("notes", []):
             log("  note: " + note)
+        if suggested:
+            log(f"  note: a table for --subgenomes is suggested in "
+                f"{os.path.join(cfg.outdir, subgenomes.SUGGESTED)} ("
+                + "; ".join(f"{g}: {n} sequences placed" + (f", {left} not" if left else "")
+                            for g, (n, left) in suggested.items())
+                + f"). Check it against {subgenomes.EVIDENCE} before you use it.")
     else:
         log(f"Species tree: not built ({tr['reason']})")
     viewer = os.path.join(cfg.outdir, "microsynteny.html")

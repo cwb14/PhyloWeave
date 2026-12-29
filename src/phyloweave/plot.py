@@ -35,6 +35,7 @@ OKABE_ITO = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "
 TOL_MUTED = ["#332288", "#88CCEE", "#44AA99", "#117733", "#999933", "#DDCC77", "#CC6677",
              "#882255", "#AA4499"]
 GRAY = "#B8B8B8"
+FURTHER = "#C2C2C2"     # dotplots: pairs reached through a duplicate, paler than pairs with a Ks
 DARK = "#333333"
 MAX_KS_ROWS = 28        # genome pairs drawn one per row (8 genomes); beyond that a matrix
 
@@ -592,8 +593,27 @@ def circle(run: Run, gid: str, stem: str, chr_labels: bool = True) -> None:
 
 # ------------------------------------------------------------------ dotplot
 
+def further_pairs(run: Run, a: str, b: str) -> set:
+    """Gene pairs of two genomes reached through a syntenic duplicate inside either genome:
+    where x and y are a pair and y2 is a duplicate of y in its own genome, (x, y2) is a
+    further pair. These are the other copies a duplication left, in the lineage of one genome
+    or before the two split; the direct pairs are not among them."""
+    direct = {(x, y) for x, y, _ in run.anchors(a, b)}
+    copies = {}
+    for g in {a, b}:
+        copies[g] = defaultdict(set)
+        for x, y, _ in run.anchors(g, g):           # every duplicate pair, in both directions
+            copies[g][x].add(y)
+    out = set()
+    for x, y in direct:
+        out.update((x, y2) for y2 in copies[b].get(y, ()))
+        out.update((x2, y) for x2 in copies[a].get(x, ()))
+    return out - direct
+
+
 def dotplot(run: Run, a: str, b: str, stem: str) -> None:
-    """Syntenic gene pairs of two genomes, colored by Ks."""
+    """Syntenic gene pairs of two genomes, colored by Ks. Between two genomes the pairs reached
+    through a duplicate inside either of them (further_pairs) are drawn in gray beneath."""
     _style()
     sa, sb = _drawn_seqs(run, a, [b]), _drawn_seqs(run, b, [a])
     if not sa or not sb:
@@ -620,6 +640,14 @@ def dotplot(run: Run, a: str, b: str, stem: str) -> None:
     rot = max(len(v) for v in short_names(sa).values()) > 3
     fig = plt.figure(figsize=(120 * MM, 104 * MM))
     ax = fig.add_axes([0.13, 0.12, 0.70, 0.81])
+    further = [(oa[ga[x][0]] + ga[x][1], ob[gb[y][0]] + gb[y][1])
+               for x, y in (sorted(further_pairs(run, a, b)) if a != b else ())
+               if ga[x][0] in oa and gb[y][0] in ob]
+    if further:
+        ax.scatter(*zip(*further), s=1.0, color=FURTHER, linewidths=0, rasterized=True)
+        fig.add_artist(plt.Line2D([0.857], [0.50], marker="o", ms=2.2, color=FURTHER, lw=0,
+                                  transform=fig.transFigure))
+        fig.text(0.872, 0.50, "further\ncopies", fontsize=6, va="center", linespacing=1.0)
     have = ~np.isnan(cs)
     if (~have).any():
         ax.scatter(np.array(xs)[~have], np.array(ys)[~have], s=1.2, color=GRAY, linewidths=0,

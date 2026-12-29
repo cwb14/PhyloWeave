@@ -1,6 +1,7 @@
 """Unit tests on small hand-made inputs."""
 import dataclasses
 import gzip
+import os
 
 import pytest
 
@@ -1098,6 +1099,64 @@ def test_local_pp_reproduces_astral_and_survives_large_counts():
     assert other[0] > 0.999999 and other[1] == 0.506106
 
 
+def test_the_two_other_groupings_of_a_branch_come_with_their_shares():
+    """ASTRAL-Pro's q2 joins the first child of its node with the node's sister, q3 the second
+    child (checked by counting the three groupings in the gene trees of real runs)."""
+    from phyloweave import newick
+    from phyloweave.tree import _alternative_clades, _astral_alternatives
+    text = ("((((A,B)'[q1=0.5;q2=0.4;q3=0.1]':1,C)'[q1=0.9;q2=0.02;q3=0.08]':1,D)'[q1=0.7]':1,E);")
+    alt = _astral_alternatives(text)
+    # branches are named as newick.splits names them: the side without the first genome
+    assert alt == {frozenset("CDE"): ((0.4, frozenset("BDE")), (0.1, frozenset("BC"))),
+                   frozenset("DE"): ((0.02, frozenset("CE")), (0.08, frozenset("CD")))}
+    # written as the clade that would stand in the tree instead, the more frequent one first
+    for text in ("((((A,B),C),D),E);", "(E,(D,(C,(B,A))));"):
+        tree = newick.parse(text)
+        assert _alternative_clades(newick.mrca(tree, ["A", "B"]), alt[frozenset("CDE")]) == [
+            (0.4, ["A", "C"]), (0.1, ["B", "C"])]
+        assert _alternative_clades(newick.mrca(tree, ["A", "B", "C"]), alt[frozenset("DE")]) == [
+            (0.08, ["C", "D"]), (0.02, ["A", "B", "D"])]
+    # the same branch seen from the other side, in a tree rooted on A
+    tree = newick.parse("(A,(B,(C,(D,E))));")
+    assert _alternative_clades(newick.mrca(tree, ["C", "D", "E"]), alt[frozenset("CDE")]) == [
+        (0.4, ["B", "D", "E"]), (0.1, ["B", "C"])]
+
+
+def test_a_tree_made_before_the_other_groupings_gets_them_from_its_own_files(tmp_path):
+    """A run made with 1.6 has the support table without the four columns, and ASTRAL-Pro's tree
+    with the shares in its work folder: the columns are added without building the tree again."""
+    from phyloweave.tree import add_alternatives
+    out, work = tmp_path / "tree", tmp_path / "work"
+    out.mkdir(), work.mkdir()
+    (out / "species_tree.nwk").write_text("((((A:1,B:1)1:1,C:1)1:1,D:1)1:1,E:1);\n")
+    old = ("clade\tsupport\tquartet_support\tbranch_length\n"
+           "A,B\t1.000\t0.500\t1.000000\nA,B,C\t1.000\t0.900\t1.000000\n")
+    table = out / "branch_support.tsv"
+    table.write_text(old)
+    add_alternatives(str(out), str(work))                      # no tree of ASTRAL-Pro: nothing to add
+    assert table.read_text() == old
+    (work / "astral.nwk").write_text(
+        "((((A,B)'[q1=0.5;q2=0.4;q3=0.1]':1,C)'[q1=0.9;q2=0.02;q3=0.08]':1,D)'[q1=0.7]':1,E);\n")
+    add_alternatives(str(out), str(work))
+    assert table.read_text() == (
+        "clade\tsupport\tquartet_support\tbranch_length\talt1_clade\talt1_quartet_support"
+        "\talt2_clade\talt2_quartet_support\n"
+        "A,B\t1.000\t0.500\t1.000000\tA,C\t0.400\tB,C\t0.100\n"
+        "A,B,C\t1.000\t0.900\t1.000000\tC,D\t0.080\tA,B,D\t0.020\n")
+    stamp = os.stat(table).st_mtime_ns
+    add_alternatives(str(out), str(work))                      # already there: left alone
+    assert os.stat(table).st_mtime_ns == stamp
+
+
+def test_a_branch_whose_sister_is_not_known_gets_no_other_groupings():
+    from phyloweave.tree import _astral_alternatives
+    # children of the root: which of the other two groups is the sister cannot be told
+    assert _astral_alternatives("((A,B)'[q1=0.5;q2=0.4;q3=0.1]':1,(C,D)'[q1=0.5;q2=0.4;q3=0.1]':1,E);") == {}
+    # three children, or no shares written
+    assert _astral_alternatives("(((A,B,C)'[q1=0.5;q2=0.4;q3=0.1]':1,D):1,E,F);") == {}
+    assert _astral_alternatives("(((A,B)'[pp1=1;q1=0.9]':1,C):1,D,E);") == {}
+
+
 def test_species_tree_steps_ignore_where_the_tree_is_rooted():
     """ASTRAL writes its tree rooted on one genome; the nearest relative must not depend on it."""
     from phyloweave import newick
@@ -1229,3 +1288,135 @@ def test_gene_gff3_escapes_protein_names_and_gives_the_reading_phase(tmp_path):
     # 10 coding bases come first, so the next part starts 2 bases before a codon begins
     assert [(r[3], r[4], r[7]) for r in rows[2:]] == [("11", "20", "0"), ("31", "46", "2")]
     assert loci.read_gff3(path)[1] == {"G_g000001": (exons, names)}
+
+
+# ---------------------------------------------------------------- subgenomes of an unsplit polyploid
+
+def _unsplit_run(root, next_to="P + Q", two=60):
+    """A finished run in which genome H was given as one file. The genes of s1 are close to P
+    and far from Q, those of s2 the other way round. s3 has three gene pairs with each. s4 has
+    its pairs with P and too few with Q for a median. s5 has most pairs with P but is closer
+    to Q: the number of pairs and Ks disagree."""
+    for sub in ("tree", "genes", "ks"):
+        (root / sub).mkdir(parents=True, exist_ok=True)
+    (root / "tree" / "duplicated_genes.tsv").write_text(
+        "genome\tgene_trees\twith_copies\ttogether\tapart_shared\tapart_two_ancestries\tapart_other"
+        "\tnext_to\tnext_to_trees\n"
+        f"H\t100\t80\t5\t5\t{two}\t0\t{next_to}\t50\n"
+        "P\t100\t3\t3\t0\t0\t0\tNA\t0\nQ\t100\t2\t2\t0\t0\t0\tNA\t0\n")
+    where = [("s1", 80), ("s2", 80), ("s3", 5), ("s4", 50), ("s5", 80)]
+    # (sequence, relative): (every gene or every second one has a pair, Ks of the pairs)
+    spec = {("s1", "P"): (1, 0.01), ("s1", "Q"): (2, 0.10), ("s2", "P"): (2, 0.10), ("s2", "Q"): (1, 0.01),
+            ("s3", "P"): (2, 0.10), ("s3", "Q"): (2, 0.10), ("s4", "P"): (1, 0.01), ("s4", "Q"): (4, 0.10),
+            ("s5", "P"): (1, 0.10), ("s5", "Q"): (2, 0.01)}
+    bed, k = [], 0
+    for seq, n in where:
+        for i in range(n):
+            k += 1
+            bed.append(f"{seq}\t{1000 * i}\t{1000 * i + 600}\tH_g{k:06d}\t900\t+")
+    (root / "genes" / "H.bed").write_text("\n".join(bed) + "\n")
+    for rel in "PQ":
+        rows, k = ["gene_a\tgene_b\tblock\tKa\tKs\tKa_Ks\taligned_bp"], 0
+        for seq, n in where:
+            step, base = spec[seq, rel]
+            for i in range(n):
+                k += 1
+                if i % step == 0:
+                    rows.append(f"H_g{k:06d}\t{rel}_g{k:06d}\t1\t0.001\t{base + 0.001 * (i % 5):.5f}\t0.1\t600")
+        (root / "ks" / f"H.vs.{rel}.ks.tsv").write_text("\n".join(rows) + "\n")
+    return str(root)
+
+
+def test_sequences_of_an_unsplit_allopolyploid_go_with_the_closer_relative(tmp_path):
+    from phyloweave import subgenomes
+    from phyloweave.pipeline import read_subgenomes
+    run = _unsplit_run(tmp_path)
+    assert subgenomes.suggest(run, ["H", "P", "Q"]) == {"H": (3, 2)}       # placed, not placed
+    # the table is one that --subgenomes reads as it is. A sequence goes with the relative that
+    # has most of its gene pairs and the lowest median Ks; s3 has too few pairs, and on s5 the
+    # two disagree
+    assert read_subgenomes(str(tmp_path / "subgenomes_suggested.tsv")) == {
+        "H": {"s1": "P", "s2": "Q", "s4": "P"}}
+    with open(tmp_path / "subgenomes_evidence.tsv") as fh:
+        rows = [line.rstrip("\n").split("\t") for line in fh]
+    assert rows[0] == ["genome", "sequence", "relative", "gene_pairs", "ks_median", "placed"]
+    assert rows[1:] == [["H", "s1", "P", "80", "0.01200", "yes"], ["H", "s1", "Q", "40", "0.10200", "no"],
+                        ["H", "s2", "P", "40", "0.10200", "no"], ["H", "s2", "Q", "80", "0.01200", "yes"],
+                        ["H", "s3", "P", "3", "0.10200", "no"], ["H", "s3", "Q", "3", "0.10200", "no"],
+                        ["H", "s4", "P", "50", "0.01200", "yes"], ["H", "s4", "Q", "13", "0.10200", "no"],
+                        ["H", "s5", "P", "80", "0.10200", "no"], ["H", "s5", "Q", "40", "0.01200", "no"]]
+
+
+def test_no_subgenome_table_without_two_ancestries_and_two_relatives_in_the_run(tmp_path):
+    from phyloweave import subgenomes
+    from phyloweave.tree import NO_RELATIVE
+    for k, (next_to, two) in enumerate((("P + Q", 40),                    # under half of the gene trees
+                                        (f"{NO_RELATIVE} + P", 60),       # one ancestry has no relative here
+                                        ("P + P", 60))):                  # both next to the same genome
+        run = _unsplit_run(tmp_path / str(k), next_to, two)
+        stale = tmp_path / str(k) / "subgenomes_suggested.tsv"
+        stale.write_text("H\ts1\tP\n")                                    # left by an earlier run
+        assert subgenomes.suggest(run, ["H", "P", "Q"]) == {}
+        assert not stale.exists() and not (tmp_path / str(k) / "subgenomes_evidence.tsv").exists()
+    run = _unsplit_run(tmp_path / "early")                                # a table without these columns
+    (tmp_path / "early" / "tree" / "duplicated_genes.tsv").write_text(
+        "genome\tgene_trees\twith_copies\ttogether\tapart\nH\t100\t80\t5\t75\n")
+    assert subgenomes.suggest(run, ["H", "P", "Q"]) == {}
+    run = _unsplit_run(tmp_path / "pair")                                 # fewer than three genomes: no tree
+    (tmp_path / "pair" / "tree" / "duplicated_genes.tsv").unlink()
+    assert subgenomes.suggest(run, ["H", "P"]) == {}
+
+
+# ---------------------------------------------------------------- tables keyed by protein, block Ks
+
+def test_proteins_table_lists_the_genes_each_protein_found_in_every_genome(tmp_path):
+    from phyloweave import pipeline
+    (tmp_path / "genes").mkdir()
+    a = loci.make_genome("A", [("chr1", 5000)], [
+        _model("chr1", ((10, 40),), "+", "P1", 90), _model("chr1", ((10, 40),), "+", "P2", 80),
+        _model("chr1", ((100, 130),), "+", "P1", 85)])            # P1 found a second gene
+    b = loci.make_genome("B", [("chr1", 5000)], [_model("chr1", ((10, 40),), "-", "P2", 90)])
+    loci.write_gff3(a, str(tmp_path / "genes" / "A.gff3"))
+    loci.write_gff3(b, str(tmp_path / "genes" / "B.gff3"))
+    (tmp_path / "orthogroups.tsv").write_text(
+        "orthogroup\tn_genomes\tsingle_copy\tA\tB\nOG1\t2\tyes\tA_g000001\tB_g000001\n")
+    faa = tmp_path / "p.faa"
+    faa.write_text(">P1 flowering locus C [Arabidopsis thaliana]\nMK\n>P2\tkinase;\tATP=binding \nMK\n"
+                   ">P3\nMK\n")
+    cfg = pipeline.Config(genomes=[("A", "a.fa"), ("B", "b.fa")], proteins=str(faa),
+                          outdir=str(tmp_path))
+    assert pipeline.write_proteins(cfg) == {"A": 2, "B": 1}       # proteins with a gene, per genome
+    with open(tmp_path / "proteins.tsv") as fh:
+        rows = [line.rstrip("\n").split("\t") for line in fh]
+    assert rows == [["protein", "description", "n_genomes", "orthogroups", "A", "B"],
+                    ["P1", "flowering locus C [Arabidopsis thaliana]", "1", "OG1", "A_g000001,A_g000002", ""],
+                    ["P2", "kinase; ATP=binding", "2", "OG1", "A_g000001", "B_g000001"],
+                    ["P3", "", "0", "", "", ""]]
+
+
+def test_blocks_between_genomes_get_their_median_ks(tmp_path):
+    from phyloweave.pipeline import add_block_ks
+    blocks, ks = tmp_path / "A.vs.B.blocks.tsv", tmp_path / "A.vs.B.ks.tsv"
+    head = "block\tseq_a\tstart_a\tend_a\tseq_b\tstart_b\tend_b\torientation\tn_anchors"
+    blocks.write_text(head + "\n1\tchr1\t0\t900\tchr1\t0\t900\t+\t5\n2\tchr1\t2000\t2900\tchr2\t0\t900\t-\t4\n")
+    ks.write_text("gene_a\tgene_b\tblock\tKa\tKs\tKa_Ks\taligned_bp\n" + "".join(
+        f"A_g{k}\tB_g{k}\t1\t0.01\t{v}\t0.1\t600\n" for k, v in enumerate((0.1, 0.5, 0.2, 0.3))))
+    add_block_ks(str(blocks), str(ks))
+    rows = [line.rstrip("\n").split("\t") for line in open(blocks)]
+    assert rows[0] == head.split("\t") + ["ks_median"]
+    assert [r[-1] for r in rows[1:]] == ["0.25000", "NA"]          # no pair of block 2 has a Ks
+    assert [r[:9] for r in rows[1:]] == [["1", "chr1", "0", "900", "chr1", "0", "900", "+", "5"],
+                                         ["2", "chr1", "2000", "2900", "chr2", "0", "900", "-", "4"]]
+    # a second call finds the column and leaves the file alone
+    stamp = os.stat(blocks).st_mtime_ns
+    add_block_ks(str(blocks), str(ks))
+    assert os.stat(blocks).st_mtime_ns == stamp
+
+
+def test_dotplot_adds_the_pairs_reached_through_a_duplicate(tiny_run):
+    """A_g000002 pairs with B_g000002 and has the syntenic duplicate A_g000011: that copy and
+    B_g000002 are a further pair, never one of the direct pairs."""
+    from phyloweave import plot
+    run = plot.Run(tiny_run, ["A", "B"], {})
+    assert plot.further_pairs(run, "A", "B") == {("A_g000011", "B_g000002"), ("A_d000001", "B_g000003")}
+    assert plot.further_pairs(run, "B", "A") == {("B_g000002", "A_g000011"), ("B_g000003", "A_d000001")}
