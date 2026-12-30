@@ -176,7 +176,7 @@ These times are from a busy shared server. Plan for at least 13 GB of memory per
 
 **Know the limits**
 
-- A gene is found only if your protein set has a homolog of it. With proteins of another genus, expect about seven in ten of a genome's own genes; `proteins_found` in `genomes.tsv` counts how many of your proteins found a gene.
+- A gene is found only if your protein set has a homolog of it. With proteins of another genus, expect about seven in ten of a genome's own genes; `proteins_found` in `genomes.tsv` counts how many of your proteins found a gene. Proteins of a second, closer species in the same file find more genes but a noisier set: in one test on *B. rapa*, adding *B. oleracea* proteins to those of *A. thaliana* raised the annotated genes found from 72% to 90%, and lowered the share of the genes found that match an annotated gene from 96% to 85%.
 - Between two genomes, each gene is paired with its best syntenic match. The other copies left by a whole-genome duplication are in `duplicates/` of the genome that holds them, and gray in the dotplots.
 - The gene models are protein alignments, not an annotation: no UTRs, no isoforms.
 - Blocks cannot cross contig breaks, so chromosome-scale assemblies work best.
